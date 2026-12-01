@@ -1,0 +1,37 @@
+# Contexte du projet WhatAuto
+
+Bot WhatsApp (API Cloud officielle de Meta) + Claude + plateforme d'administration, pour une boutique
+qui vend au **Cameroun** (base à Douala, indicatif +237) et en **Centrafrique** (Bangui, +236).
+Langue de travail avec le propriétaire : **français**.
+
+## Règles métier
+- Deux stocks séparés, parfois des produits différents selon le pays : catalogue `offers` par pays (`CM` / `CF`).
+- Paiement **à la livraison** dans les deux pays, livraison **gratuite**. Le délai dépend du produit (champ `delivery_delay`).
+- Le pays d'un client est déterminé par le **numéro WhatsApp contacté** (table `numbers`).
+- Phase actuelle : **un seul numéro**, pour valider le fonctionnement avant d'en ajouter (2 ou 3 prévus).
+- Ne jamais utiliser d'API WhatsApp non officielle (QR code / WhatsApp Web) : risque de bannissement.
+
+## Architecture
+- `server.js` : Express + PostgreSQL + SDK Anthropic. Webhook `/webhook` (signature `X-Hub-Signature-256`
+  vérifiée avec `APP_SECRET`), API d'admin `/api/admin/*` (cookie de session), interface statique `public/index.html`.
+- Claude (modèle `CLAUDE_MODEL`, par défaut `claude-haiku-5-5`) dispose de deux outils : `create_order` et `request_human`.
+- Mode humain : l'IA se tait pour ce client, l'équipe est alertée (Telegram) et répond depuis la plateforme.
+- `docker-compose.yml` : services `app` (port 3000) et `db` (postgres:17). Variables : voir `.env.example`.
+
+## Serveur (VPS Hostinger KVM 2, Ubuntu 24.04, IP 187.124.117.45)
+- Déploiement via **Dokploy** (panneau sur le port 3000 de l'hôte, en HTTP pour l'instant).
+- Projet Dokploy `WHATAUTO` ; un ancien service `n8n-with-postgres` (n8n.zweey.com) n'est plus nécessaire, il peut être arrêté.
+- Domaine prévu pour l'application : `bot.zweey.com` (enregistrement A → 187.124.117.45), service `app`, port 3000, HTTPS Let's Encrypt.
+- Le pare-feu Hostinger n'a aucune règle : à durcir (22, 80, 443 ; fermer 3000 une fois Dokploy derrière un domaine HTTPS).
+- Les secrets se saisissent dans Dokploy (onglet Environment), **jamais** dans Git ni dans le chat.
+
+## Étapes restantes
+1. Déployer le service Compose `whatauto` dans Dokploy et vérifier `https://bot.zweey.com`.
+2. Configurer Meta : app Business, numéro, Phone number ID, App Secret, token permanent (utilisateur système),
+   webhook `https://bot.zweey.com/webhook` abonné à `messages`, app en mode Live.
+3. Renseigner le numéro, les produits et les réglages dans la plateforme, puis tester depuis un téléphone.
+4. Pilote réel d'une à deux semaines avec une pub Click-to-WhatsApp, puis phase 2 (relances, photos, notes vocales, statistiques).
+
+## Tests
+Pas de suite de tests dans le dépôt. Pour vérifier une modification : `node --check server.js`, puis lancer l'application
+contre une base PostgreSQL de test avec des services WhatsApp/Claude simulés (`GRAPH_URL` et `ANTHROPIC_BASE_URL` sont surchargeables).
