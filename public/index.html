@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatAuto Admin</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2128; --muted:#6a737d; --line:#e1e4e8; --accent:#128c4a; --danger:#c0392b; --bubble:#e8f5ee; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1418; --card:#182027; --text:#e6edf3; --muted:#8b98a5; --line:#2a343d; --accent:#25d366; --danger:#ff6b5b; --bubble:#173326; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; } header h1 span { color:var(--accent); }
+  nav { display:flex; gap:4px; flex-wrap:wrap; flex:1; }
+  nav button { background:none; border:0; color:var(--muted); padding:8px 12px; border-radius:8px; cursor:pointer; font:inherit; }
+  nav button.on { background:var(--bg); color:var(--text); font-weight:600; }
+  main { max-width:1200px; margin:0 auto; padding:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; }
+  .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:13px; color:var(--muted); font-weight:600; }
+  .scroll { overflow-x:auto; }
+  input, select, textarea { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; width:100%; }
+  textarea { min-height:90px; resize:vertical; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  label.check { display:flex; gap:8px; align-items:center; color:var(--text); } label.check input { width:auto; }
+  .form { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:0 16px; }
+  .form .wide { grid-column:1 / -1; }
+  button.btn { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--text); padding:7px 14px; border-radius:8px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--danger); }
+  .pill { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:var(--bg); border:1px solid var(--line); }
+  .pill.human { border-color:var(--danger); color:var(--danger); }
+  .split { display:grid; grid-template-columns:minmax(260px, 360px) 1fr; gap:16px; }
+  @media (max-width:800px) { .split { grid-template-columns:1fr; } }
+  .conv { padding:10px; border-bottom:1px solid var(--line); cursor:pointer; } .conv.on, .conv:hover { background:var(--bg); }
+  .conv .last { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:13px; }
+  .msgs { max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:8px 0; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:12px; background:var(--bg); white-space:pre-wrap; word-wrap:break-word; }
+  .msg.assistant { align-self:flex-end; background:var(--bubble); }
+  .msg small { display:block; color:var(--muted); font-size:11px; margin-top:2px; }
+  .login { max-width:360px; margin:12vh auto; }
+  .err { color:var(--danger); min-height:1.4em; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const COUNTRY = { CM: 'Cameroun', CF: 'Centrafrique', ALL: 'Les deux pays' };
+const STATUS = { new: 'Nouvelle', confirmed: 'Confirmée', delivered: 'Livrée', cancelled: 'Annulée' };
+const SCHEMAS = {
+  offers: { title: 'Produits en vente', hint: "L'IA lit cette liste en direct : ce qui est « en vente » et en stock est proposé aux clients du pays concerné.",
+    fields: [
+      { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'name', l: 'Nom du produit', t: 'text' },
+      { k: 'price', l: 'Prix (FCFA)', t: 'number' },
+      { k: 'stock', l: 'Stock', t: 'number' },
+      { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
+      { k: 'active', l: 'En vente', t: 'checkbox' },
+      { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
+    ], cols: ['country', 'name', 'price', 'stock', 'delivery_delay', 'active'] },
+  numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API.",
+    fields: [
+      { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
+      { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'display_phone', l: 'Numéro affiché', t: 'text', ph: '+237 6…' },
+      { k: 'phone_number_id', l: 'Phone number ID (Meta)', t: 'text' },
+      { k: 'active', l: 'Actif', t: 'checkbox' },
+    ], cols: ['label', 'country', 'display_phone', 'phone_number_id', 'active'] },
+  contacts: { title: 'Contacts à alerter', hint: 'Reçoivent sur Telegram les nouvelles commandes et les clients à reprendre.',
+    fields: [
+      { k: 'name', l: 'Nom', t: 'text' },
+      { k: 'country', l: 'Pays suivi', t: 'select', o: COUNTRY },
+      { k: 'telegram_chat_id', l: 'Telegram chat ID', t: 'text' },
+      { k: 'active', l: 'Actif', t: 'checkbox' },
+    ], cols: ['name', 'country', 'telegram_chat_id', 'active'] },
+};
+const SETTINGS = [
+  ['business_name', 'Nom de la boutique', 'text'],
+  ['tone', 'Ton et style des réponses', 'textarea'],
+  ['payment', 'Politique de paiement', 'textarea'],
+  ['delivery', 'Politique de livraison', 'textarea'],
+  ['rules', 'Règles supplémentaires (garantie, retours, horaires, FAQ…)', 'textarea'],
+];
+const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['numbers', 'Numéros'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
+
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked') e[k] = v;
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const root = document.getElementById('root');
+const fmtDate = d => new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+const fmtPrice = n => n == null ? '—' : Number(n).toLocaleString('fr-FR') + ' FCFA';
+
+async function api(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401 && !url.endsWith('/login')) { showLogin(); throw new Error('Session expirée'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Erreur ' + r.status);
+  return d;
+}
+
+function showLogin() {
+  const pw = h('input', { type: 'password', placeholder: 'Mot de passe administrateur', autocomplete: 'current-password' });
+  const err = h('p', { class: 'err' });
+  const go = async e => { e.preventDefault(); try { await api('POST', '/api/login', { password: pw.value }); start(); } catch (x) { err.textContent = x.message; } };
+  root.replaceChildren(h('form', { class: 'card login', onsubmit: go },
+    h('h2', {}, 'WhatAuto'), h('p', { class: 'muted' }, 'Connexion à la plateforme'), pw, err,
+    h('button', { class: 'btn primary', type: 'submit' }, 'Se connecter')));
+  pw.focus();
+}
+
+let current = 'orders';
+async function start() {
+  let me;
+  try { me = await api('GET', '/api/admin/me'); } catch { return; }
+  const nav = h('nav');
+  const main = h('main');
+  const render = tab => {
+    current = tab;
+    nav.replaceChildren(...TABS.map(([k, l]) => h('button', { class: k === tab ? 'on' : '', onclick: () => render(k) }, l)));
+    const view = { orders: ordersView, conversations: convView, settings: settingsView }[tab] || (m => crudView(tab, m));
+    view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
+  };
+  root.replaceChildren(
+    h('header', {}, h('h1', {}, 'What', h('span', {}, 'Auto')), nav,
+      h('span', { class: 'pill' }, me.ai ? 'IA active · ' + me.model : 'IA inactive (clé API manquante)'),
+      h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, 'Déconnexion')),
+    main);
+  render(current);
+}
+
+function field(f, value) {
+  if (f.t === 'checkbox') return h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, checked: value ?? true }), f.l);
+  let input;
+  if (f.t === 'select') input = h('select', { name: f.k }, Object.entries(f.o).map(([v, l]) => h('option', { value: v }, l)));
+  else if (f.t === 'textarea') input = h('textarea', { name: f.k, placeholder: f.ph || '' });
+  else input = h('input', { name: f.k, type: f.t, placeholder: f.ph || '', min: f.t === 'number' ? 0 : null });
+  if (value != null) input.value = value;
+  return h('div', { class: f.t === 'textarea' ? 'wide' : '' }, h('label', {}, f.l), input);
+}
+function readForm(form, fields) {
+  const out = {};
+  for (const f of fields) {
+    const el = form.elements[f.k];
+    out[f.k] = f.t === 'checkbox' ? el.checked : f.t === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value.trim();
+  }
+  return out;
+}
+function cell(f, v) {
+  if (f.t === 'checkbox') return v ? '✅' : '—';
+  if (f.t === 'select') return f.o[v] || v;
+  if (f.k === 'price') return fmtPrice(v);
+  return v ?? '';
+}
+
+async function crudView(res, main) {
+  const sc = SCHEMAS[res];
+  const rows = await api('GET', '/api/admin/' + res);
+  const box = h('div');
+  const err = h('p', { class: 'err' });
+  const filter = h('select', { onchange: () => draw() }, h('option', { value: '' }, 'Tous les pays'), h('option', { value: 'CM' }, 'Cameroun'), h('option', { value: 'CF' }, 'Centrafrique'));
+  const tbody = h('tbody');
+  const edit = row => {
+    const form = h('form', { class: 'card', onsubmit: async e => {
+      e.preventDefault();
+      try { const data = readForm(form, sc.fields); row ? await api('PUT', `/api/admin/${res}/${row.id}`, data) : await api('POST', '/api/admin/' + res, data); crudView(res, main); }
+      catch (x) { err.textContent = x.message; }
+    } },
+      h('h3', {}, row ? 'Modifier' : 'Ajouter'),
+      h('div', { class: 'form' }, sc.fields.map(f => field(f, row ? row[f.k] : null))), err,
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'), h('button', { class: 'btn', type: 'button', onclick: () => box.replaceChildren() }, 'Annuler')));
+    box.replaceChildren(form);
+    form.scrollIntoView({ behavior: 'smooth' });
+  };
+  const draw = () => {
+    const list = rows.filter(r => !filter.value || r.country === filter.value || r.country === 'ALL');
+    tbody.replaceChildren(...list.map(r => h('tr', {},
+      sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k]))),
+      h('td', {}, h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => edit(r) }, 'Modifier'),
+        h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer définitivement ?')) { await api('DELETE', `/api/admin/${res}/${r.id}`); crudView(res, main); } } }, 'Supprimer'))))));
+    if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: sc.cols.length + 1, class: 'muted' }, 'Aucun élément pour le moment.')));
+  };
+  draw();
+  main.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), h('div', {}, filter), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
+      h('p', { class: 'muted' }, sc.hint),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, sc.fields.find(f => f.k === k).l)), h('th'))), tbody))),
+    box);
+}
+
+async function ordersView(main) {
+  const rows = await api('GET', '/api/admin/orders');
+  main.replaceChildren(h('div', { class: 'card' },
+    h('h2', {}, 'Commandes'),
+    h('p', { class: 'muted' }, 'Enregistrées par l\'IA après confirmation du client. Paiement à la livraison.'),
+    h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['N°', 'Date', 'Pays', 'Client', 'Livraison', 'Articles', 'Statut'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.length ? rows.map(o => h('tr', {},
+        h('td', {}, '#' + o.id), h('td', {}, fmtDate(o.created_at)), h('td', {}, COUNTRY[o.country] || o.country),
+        h('td', {}, o.customer_name, h('br'), h('span', { class: 'muted' }, o.phone), o.wa_id ? h('div', { class: 'muted' }, 'WA +' + o.wa_id) : null),
+        h('td', {}, o.city, h('br'), h('span', { class: 'muted' }, o.address)),
+        h('td', {}, o.items, o.notes ? h('div', { class: 'muted' }, o.notes) : null),
+        h('td', {}, h('select', { value: o.status, onchange: async e => { try { await api('PUT', '/api/admin/orders/' + o.id, { status: e.target.value }); } catch (x) { alert(x.message); } } },
+          Object.entries(STATUS).map(([v, l]) => h('option', { value: v, selected: v === o.status }, l))))))
+        : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
+}
+
+async function convView(main) {
+  const convs = await api('GET', '/api/admin/conversations');
+  const list = h('div');
+  const detail = h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Sélectionnez une conversation.'));
+  const open = async c => {
+    [...list.children].forEach(el => el.classList.toggle('on', el.dataset.id == c.id));
+    const msgs = await api('GET', `/api/admin/conversations/${c.id}/messages`);
+    const box = h('div', { class: 'msgs' }, msgs.map(m => h('div', { class: 'msg ' + m.role }, m.content,
+      h('small', {}, fmtDate(m.created_at) + (m.role === 'assistant' ? (m.source === 'human' ? ' · conseiller' : ' · IA') : '')))));
+    const input = h('textarea', { placeholder: 'Répondre en tant que conseiller…', style: 'min-height:60px' });
+    const err = h('p', { class: 'err' });
+    detail.replaceChildren(
+      h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('strong', {}, c.customer_name || 'Client'), ' ', h('span', { class: 'muted' }, '+' + c.wa_id + ' · ' + c.number_label)),
+        h('button', { class: 'btn', onclick: async () => { await api('POST', `/api/admin/conversations/${c.id}/human`, { human: !c.human_mode }); c.human_mode = !c.human_mode; convView(main).then(() => {}); } },
+          c.human_mode ? '🤖 Rendre la main à l\'IA' : '🙋 Reprendre (mode humain)')),
+      c.human_mode ? h('p', { class: 'err' }, 'Mode humain : l\'IA ne répond plus à ce client.') : null,
+      box, input, err,
+      h('button', { class: 'btn primary', onclick: async () => {
+        try { await api('POST', `/api/admin/conversations/${c.id}/send`, { text: input.value }); open(c); } catch (x) { err.textContent = x.message; }
+      } }, 'Envoyer'),
+      h('p', { class: 'muted' }, 'Rappel : WhatsApp n\'autorise les messages libres que dans les 24 h suivant le dernier message du client.'));
+    box.scrollTop = box.scrollHeight;
+  };
+  list.replaceChildren(...(convs.length ? convs.map(c => h('div', { class: 'conv', 'data-id': c.id, onclick: () => open(c) },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, c.customer_name || '+' + c.wa_id), c.human_mode ? h('span', { class: 'pill human' }, 'Humain') : h('span', { class: 'pill' }, 'IA')),
+    h('div', { class: 'muted last' }, c.last_message || ''),
+    h('div', { class: 'muted', style: 'font-size:12px' }, (COUNTRY[c.country] || '') + ' · ' + c.number_label + ' · ' + fmtDate(c.last_message_at))))
+    : [h('p', { class: 'muted' }, 'Aucune conversation pour le moment.')]));
+  main.replaceChildren(h('div', { class: 'split' }, h('div', { class: 'card', style: 'padding:0;max-height:75vh;overflow-y:auto' }, list), detail));
+}
+
+async function settingsView(main) {
+  const s = await api('GET', '/api/admin/settings');
+  const err = h('p', { class: 'err' });
+  const form = h('form', { class: 'card', onsubmit: async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(SETTINGS.map(([k]) => [k, form.elements[k].value]));
+    try { await api('PUT', '/api/admin/settings', data); err.textContent = ''; alert('Réglages enregistrés : l\'IA les utilise dès le prochain message.'); } catch (x) { err.textContent = x.message; }
+  } },
+    h('h2', {}, 'Réglages de l\'IA'),
+    h('p', { class: 'muted' }, 'Ces textes sont transmis à Claude avec le catalogue du pays du client.'),
+    SETTINGS.map(([k, l, t]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
+    err, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'));
+  main.replaceChildren(form);
+}
+
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: whatauto
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: whatauto
+    volumes:
+      - whatauto_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U whatauto -d whatauto"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://whatauto:${DB_PASSWORD}@db:5432/whatauto
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-haiku-5-5}
+      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN}
+      APP_SECRET: ${APP_SECRET}
+      VERIFY_TOKEN: ${VERIFY_TOKEN}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TZ: Africa/Douala
+    expose:
+      - "3000"
+
+volumes:
+  whatauto_db:
