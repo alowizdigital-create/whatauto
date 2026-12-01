@@ -131,6 +131,17 @@ async function reply(num, conv, text, source = 'bot') {
 
 const setHuman = (convId, on) => db.query('UPDATE conversations SET human_mode = $2 WHERE id = $1', [convId, on]);
 
+// En mode humain, prévenir l'équipe qu'un client attend (au plus une alerte / 10 min / conversation)
+const lastWaitingAlert = new Map();
+async function alertWaiting(num, conv, text) {
+  const now = Date.now();
+  if ((lastWaitingAlert.get(conv.id) || 0) > now - 10 * 60e3) return;
+  lastWaitingAlert.set(conv.id, now);
+  await alertStaff(num.country,
+    `💬 Client en attente d'un conseiller (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
+    `+${conv.wa_id} ${conv.customer_name}\nDernier message : ${text.slice(0, 300)}`);
+}
+
 // ---------- Claude ----------
 const TOOLS = [
   {
@@ -253,15 +264,14 @@ async function handleMessage(num, m, name) {
      ON CONFLICT (number_id, wa_id) DO UPDATE SET customer_name = COALESCE(NULLIF(EXCLUDED.customer_name,''), conversations.customer_name)
      RETURNING *`, [num.id, m.from, name]);
   const text = extractText(m);
+  const stored = text ? text.slice(0, 4000) : `[${m.type}]`;
+  await saveMessage(conv.id, 'user', stored);
+  if (conv.human_mode) { await alertWaiting(num, conv, stored); return; }
+  if (!rateOk(`${num.id}:${m.from}`)) return;
   if (!text) {
-    await saveMessage(conv.id, 'user', `[${m.type}]`);
-    if (!conv.human_mode) {
-      await reply(num, conv, "Merci ! Pour l'instant je ne lis que les messages écrits 🙏 Pouvez-vous m'écrire votre question ?");
-    }
+    await reply(num, conv, "Merci ! Pour l'instant je ne lis que les messages écrits 🙏 Pouvez-vous m'écrire votre question ?");
     return;
   }
-  await saveMessage(conv.id, 'user', text.slice(0, 4000));
-  if (conv.human_mode || !rateOk(`${num.id}:${m.from}`)) return;
   if (!anthropic) { console.error('ANTHROPIC_API_KEY manquante : pas de réponse automatique'); return; }
 
   let out;
@@ -273,7 +283,13 @@ async function handleMessage(num, m, name) {
     await alertStaff(num.country, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
     out = 'Désolé, petit souci technique de notre côté. Un conseiller va vous répondre très vite 🙏';
   }
-  if (out) await reply(num, conv, out);
+  if (!out) {
+    // Réponse vide : ne jamais laisser le client sans nouvelles
+    await setHuman(conv.id, true);
+    await alertStaff(num.country, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
+    out = 'Merci pour votre message ! Un conseiller va vous répondre très vite 🙏';
+  }
+  await reply(num, conv, out);
 }
 
 async function processWebhook(body) {
@@ -304,7 +320,7 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 // Webhook Meta : vérification
 app.get('/webhook', (req, res) => {
   if (req.query['hub.mode'] === 'subscribe' && safeEqual(req.query['hub.verify_token'] || '', env.VERIFY_TOKEN)) {
-    return res.status(200).send(String(req.query['hub.challenge']));
+    return res.status(200).type('text/plain').send(String(req.query['hub.challenge']));
   }
   res.sendStatus(403);
 });
