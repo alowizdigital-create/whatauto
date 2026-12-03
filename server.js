@@ -362,6 +362,7 @@ function extractText(m) {
 }
 
 async function handleMessage(num, m, name) {
+  if (m.type === 'reaction') return; // un 👍 sur un message n'appelle pas de réponse
   const { rows: [conv] } = await db.query(
     `INSERT INTO conversations (number_id, wa_id, customer_name) VALUES ($1,$2,$3)
      ON CONFLICT (number_id, wa_id) DO UPDATE SET customer_name = COALESCE(NULLIF(EXCLUDED.customer_name,''), conversations.customer_name)
