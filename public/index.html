@@ -43,6 +43,9 @@
   .msg small { display:block; color:var(--muted); font-size:11px; margin-top:2px; }
   .login { max-width:360px; margin:12vh auto; }
   .err { color:var(--danger); min-height:1.4em; }
+  .photos { display:flex; gap:12px; flex-wrap:wrap; margin:12px 0; }
+  .photos figure { margin:0; width:140px; text-align:center; }
+  .photos img { width:140px; height:140px; object-fit:cover; border-radius:8px; border:1px solid var(--line); display:block; margin-bottom:4px; }
 </style>
 </head>
 <body>
@@ -60,7 +63,7 @@ const SCHEMAS = {
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
-    ], cols: ['country', 'name', 'price', 'stock', 'delivery_delay', 'active'] },
+    ], cols: ['country', 'name', 'price', 'stock', 'delivery_delay', 'photos', 'active'] },
   numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
@@ -158,6 +161,7 @@ function readForm(form, fields) {
   return out;
 }
 function cell(f, v) {
+  if (!f) return v ?? '';
   if (f.t === 'checkbox') return v ? '✅' : '—';
   if (f.t === 'select') return f.o[v] || v;
   if (f.k === 'price') return fmtPrice(v);
@@ -189,6 +193,7 @@ async function crudView(res, main) {
       sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k]))),
       h('td', {}, h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => edit(r) }, 'Modifier'),
+        res === 'offers' ? h('button', { class: 'btn', onclick: () => photosEditor(r, box, () => crudView(res, main)) }, '📷 Photos') : null,
         h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer définitivement ?')) { await api('DELETE', `/api/admin/${res}/${r.id}`); crudView(res, main); } } }, 'Supprimer'))))));
     if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: sc.cols.length + 1, class: 'muted' }, 'Aucun élément pour le moment.')));
   };
@@ -197,8 +202,60 @@ async function crudView(res, main) {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), h('div', {}, filter), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
       h('p', { class: 'muted' }, sc.hint),
-      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, sc.fields.find(f => f.k === k).l)), h('th'))), tbody))),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, sc.fields.find(f => f.k === k)?.l || (k === 'photos' ? 'Photos' : k))), h('th'))), tbody))),
     box);
+}
+
+// Réduit la photo dans le navigateur (1280 px max, JPEG) avant l'envoi : rapide sur mobile, accepté par WhatsApp
+async function toJpeg(file) {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+}
+
+async function photosEditor(offer, box, onDone) {
+  const err = h('p', { class: 'err' });
+  const grid = h('div', { class: 'photos' });
+  const MAX = 4;
+  let count = 0;
+  const load = async () => {
+    const list = await api('GET', `/api/admin/offers/${offer.id}/photos`);
+    count = list.length;
+    grid.replaceChildren(...(list.length ? list.map((p, i) => h('figure', {},
+      h('img', { src: `/api/admin/photos/${p.id}`, alt: offer.name }),
+      h('div', { class: 'muted', style: 'font-size:12px' }, i === 0 ? 'Photo principale' : 'Photo ' + (i + 1)),
+      h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer cette photo ?')) { await api('DELETE', '/api/admin/photos/' + p.id); load(); } } }, 'Supprimer')))
+      : [h('p', { class: 'muted' }, 'Aucune photo pour ce produit.')]));
+    input.disabled = count >= MAX;
+  };
+  const input = h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: async () => {
+    err.textContent = '';
+    const files = [...input.files].slice(0, MAX - count);
+    for (const f of files) {
+      try {
+        err.textContent = 'Envoi de ' + f.name + '…';
+        const blob = await toJpeg(f);
+        const r = await fetch(`/api/admin/offers/${offer.id}/photos`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Erreur ' + r.status);
+      } catch (x) { err.textContent = f.name + ' : ' + x.message; await load(); input.value = ''; return; }
+    }
+    err.textContent = '';
+    input.value = '';
+    load();
+  } });
+  box.replaceChildren(h('div', { class: 'card' },
+    h('h3', {}, '📷 Photos — ' + offer.name),
+    h('p', { class: 'muted' }, `Jusqu'à ${MAX} photos. L'IA les envoie dans WhatsApp quand le client demande le catalogue ou à voir le produit (la première avec le nom et le prix en légende).`),
+    grid, h('label', {}, 'Ajouter des photos'), input, err,
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: onDone }, 'Terminé'))));
+  box.scrollIntoView({ behavior: 'smooth' });
+  await load();
 }
 
 async function ordersView(main) {
