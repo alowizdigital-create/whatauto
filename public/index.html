@@ -59,11 +59,12 @@ const SCHEMAS = {
       { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
       { k: 'name', l: 'Nom du produit', t: 'text' },
       { k: 'price', l: 'Prix (FCFA)', t: 'number' },
+      { k: 'min_price', l: 'Prix plancher – rabais max (facultatif)', t: 'number', ph: 'vide = pas de rabais' },
       { k: 'stock', l: 'Stock', t: 'number' },
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
-    ], cols: ['country', 'name', 'price', 'stock', 'delivery_delay', 'photos', 'active'] },
+    ], cols: ['country', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'photos', 'active'] },
   numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
@@ -164,7 +165,7 @@ function cell(f, v) {
   if (!f) return v ?? '';
   if (f.t === 'checkbox') return v ? '✅' : '—';
   if (f.t === 'select') return f.o[v] || v;
-  if (f.k === 'price') return fmtPrice(v);
+  if (f.k === 'price' || f.k === 'min_price') return fmtPrice(v);
   return v ?? '';
 }
 
@@ -269,7 +270,7 @@ async function ordersView(main) {
         h('td', {}, '#' + o.id), h('td', {}, fmtDate(o.created_at)), h('td', {}, COUNTRY[o.country] || o.country),
         h('td', {}, o.customer_name, h('br'), h('span', { class: 'muted' }, o.phone), o.wa_id ? h('div', { class: 'muted' }, 'WA +' + o.wa_id) : null),
         h('td', {}, o.city, h('br'), h('span', { class: 'muted' }, o.address)),
-        h('td', {}, o.items, o.notes ? h('div', { class: 'muted' }, o.notes) : null),
+        h('td', { style: 'white-space:pre-line' }, o.items, o.total != null ? h('div', {}, h('strong', {}, 'Total : ' + fmtPrice(o.total))) : null, o.notes ? h('div', { class: 'muted' }, o.notes) : null),
         h('td', {}, h('select', { value: o.status, onchange: async e => { try { await api('PUT', '/api/admin/orders/' + o.id, { status: e.target.value }); } catch (x) { alert(x.message); } } },
           Object.entries(STATUS).map(([v, l]) => h('option', { value: v, selected: v === o.status }, l))))))
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
