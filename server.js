@@ -213,10 +213,10 @@ const TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        customer_name: { type: 'string', description: 'Nom du client' },
-        phone: { type: 'string', description: 'Numéro à appeler pour la livraison' },
-        city: { type: 'string', description: 'Ville' },
-        address: { type: 'string', description: 'Quartier / adresse / point de repère' },
+        phone: { type: 'string', description: 'Numéro à appeler pour la livraison (vide = son numéro WhatsApp, si le client a dit d\'utiliser celui-ci)' },
+        address: { type: 'string', description: 'Quartier et/ou point de repère, tel que donné par le client (avec la ville si elle est connue)' },
+        customer_name: { type: 'string', description: 'Prénom ou nom, seulement si le client l\'a donné de lui-même' },
+        city: { type: 'string', description: 'Ville, seulement si elle est connue' },
         lines: {
           type: 'array', description: 'Articles commandés',
           items: {
@@ -231,7 +231,7 @@ const TOOLS = [
         },
         notes: { type: 'string', description: 'Remarques éventuelles (horaire, etc.)' },
       },
-      required: ['customer_name', 'phone', 'city', 'address', 'lines'],
+      required: ['phone', 'address', 'lines'],
     },
   },
   {
@@ -272,7 +272,7 @@ RÈGLES
 - Ne propose jamais un produit ÉPUISÉ ; propose une alternative du catalogue si possible.
 - Paiement : ${s.payment}
 - Livraison : ${s.delivery}
-- Pour une commande, collecte : nom, numéro à appeler, ville, quartier/adresse, produit(s) et quantité. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
+- Pour une commande, il suffit de : produit(s) et quantité, numéro à appeler, et quartier ou point de repère. Ne demande rien d'autre (pas de nom, pas d'adresse complète). Pour le numéro, demande s'il faut appeler ce numéro WhatsApp ou un autre. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
 - Si le client demande le catalogue, des photos ou à voir un produit : appelle send_product_photos avec les réf. des produits concernés (en vente, en stock, avec photos), puis demande-lui brièvement lequel l'intéresse. Pour un produit sans photo, décris-le simplement.
 - Si le client envoie une photo : compare-la au catalogue. Si un produit correspond clairement, propose-le (et envoie sa photo) ; sinon dis honnêtement que tu ne l'as pas et propose ce qui s'en rapproche le plus. En cas de doute, appelle request_human.
 - Si le client demande un humain, est mécontent, ou pose une question hors catalogue que tu ne peux pas trancher : appelle request_human et dis-lui qu'un conseiller va lui répondre.
@@ -318,13 +318,16 @@ async function runTool(use, num, conv) {
       total += qty * unit;
     }
     const items = parts.join('\n');
+    const phone = String(i.phone || '').trim() || `+${conv.wa_id}`;
+    if (!String(i.address || '').trim()) return 'ERREUR : quartier ou point de repère manquant. Commande NON enregistrée : demande-le au client.';
     const { rows: [o] } = await db.query(
       `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-      [conv.id, num.country, i.customer_name || '', i.phone || '', i.city || '', i.address || '', items, i.notes || '', total]);
+      [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total]);
     await alertStaff(num.country,
       `🛒 Nouvelle commande #${o.id} (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
-      `Client : ${i.customer_name} – ${i.phone}\nVille : ${i.city} – ${i.address}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
+      `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
+      `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
       `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`);
     return `Commande #${o.id} enregistrée. Total à payer à la livraison : ${fcfa(total)}.`;
   }
