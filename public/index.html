@@ -59,7 +59,7 @@ const SCHEMAS = {
       { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
       { k: 'name', l: 'Nom du produit', t: 'text' },
       { k: 'price', l: 'Prix (FCFA)', t: 'number' },
-      { k: 'min_price', l: 'Prix plancher – rabais max (facultatif)', t: 'number', ph: 'vide = pas de rabais' },
+      { k: 'min_price', l: 'Dernier prix (minimum en négociation)', t: 'number', ph: 'vide = prix ferme, pas de rabais' },
       { k: 'stock', l: 'Stock', t: 'number' },
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
       { k: 'active', l: 'En vente', t: 'checkbox' },
