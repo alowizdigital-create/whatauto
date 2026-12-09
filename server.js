@@ -34,6 +34,7 @@ const SETTING_DEFAULTS = {
   payment: 'Paiement uniquement à la livraison (en espèces), au Cameroun comme en Centrafrique.',
   delivery: 'Livraison gratuite au Cameroun et en Centrafrique. Le délai dépend du produit : utilise le délai indiqué dans le catalogue.',
   rules: '',
+  alert_template: '',
 };
 
 // ---------- Base de données ----------
@@ -86,6 +87,9 @@ async function initDb() {
     ALTER TABLE numbers ADD COLUMN IF NOT EXISTS countries text[];
     UPDATE numbers SET countries = ARRAY[country] WHERE countries IS NULL OR cardinality(countries) = 0;
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS country text;
+    -- Alertes possibles sur WhatsApp (numéro perso de l'équipe) en plus de Telegram
+    ALTER TABLE contacts ADD COLUMN IF NOT EXISTS whatsapp text NOT NULL DEFAULT '';
+    ALTER TABLE contacts ALTER COLUMN telegram_chat_id SET DEFAULT '';
   `);
   for (const [k, v] of Object.entries(SETTING_DEFAULTS)) {
     await db.query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', [k, v]);
@@ -182,14 +186,45 @@ async function downloadMedia(mediaId) {
   return { mime: String(mime_type || '').split(';')[0].trim(), data: Buffer.from(await r.arrayBuffer()) };
 }
 
-async function alertStaff(country, text) {
+const digits = v => String(v || '').replace(/\D/g, '').replace(/^00/, '');
+
+// Alerte à l'équipe : Telegram et/ou WhatsApp perso, envoyé depuis le numéro du bot qui a reçu le client.
+// Hors de la fenêtre de 24 h (le membre de l'équipe n'a pas écrit au bot depuis 24 h), Meta impose un
+// modèle approuvé : réglage « alert_template » (modèle avec une seule variable {{1}}).
+async function alertStaff(num, text) {
   const { rows } = await db.query(
-    "SELECT telegram_chat_id FROM contacts WHERE active AND (country = $1 OR country = 'ALL')", [country]);
-  if (!env.TELEGRAM_BOT_TOKEN || !rows.length) { console.log('[ALERTE]', text); return; }
-  await Promise.all(rows.map(c => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: c.telegram_chat_id, text }),
-  }).catch(e => console.error('Telegram', e.message))));
+    "SELECT telegram_chat_id, whatsapp FROM contacts WHERE active AND (country = $1 OR country = 'ALL')", [num.country]);
+  const tg = env.TELEGRAM_BOT_TOKEN ? rows.filter(c => c.telegram_chat_id) : [];
+  const wa = num.phone_number_id ? rows.filter(c => digits(c.whatsapp)) : [];
+  if (!tg.length && !wa.length) { console.log('[ALERTE]', text); return; }
+  const template = wa.length ? (await getSettings()).alert_template.trim() : '';
+  await Promise.all([
+    ...tg.map(c => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: c.telegram_chat_id, text }),
+    }).catch(e => console.error('Telegram', e.message))),
+    ...wa.map(async c => {
+      const to = digits(c.whatsapp);
+      try {
+        await postMessage(num.phone_number_id, { to, type: 'text', text: { body: text } });
+      } catch (e) {
+        if (!template) { console.error(`Alerte WhatsApp vers +${to} impossible (pas de modèle « alert_template ») :`, e.message); return; }
+        // Une variable de modèle ne peut contenir ni retour à la ligne ni plus de 4 espaces de suite
+        const param = text.replace(/\s*\n+\s*/g, ' · ').replace(/\s{4,}/g, ' ').slice(0, 1000);
+        await postMessage(num.phone_number_id, { to, type: 'template', template: {
+          name: template, language: { code: 'fr' },
+          components: [{ type: 'body', parameters: [{ type: 'text', text: param }] }],
+        } }).catch(e2 => console.error(`Alerte WhatsApp (modèle) vers +${to} :`, e2.message));
+      }
+    }),
+  ]);
+}
+
+// Message d'un membre de l'équipe au numéro du bot : pas d'IA. Il rouvre la fenêtre de 24 h des alertes.
+const staffAck = new Map();
+async function isStaff(waId) {
+  const { rows } = await db.query("SELECT whatsapp FROM contacts WHERE active AND whatsapp <> ''");
+  return rows.some(c => digits(c.whatsapp) === digits(waId));
 }
 
 async function saveMessage(convId, role, content, source = role === 'user' ? 'client' : 'bot') {
@@ -211,7 +246,7 @@ async function alertWaiting(num, conv, text) {
   const now = Date.now();
   if ((lastWaitingAlert.get(conv.id) || 0) > now - 10 * 60e3) return;
   lastWaitingAlert.set(conv.id, now);
-  await alertStaff(num.country,
+  await alertStaff(num,
     `💬 Client en attente d'un conseiller (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
     `+${conv.wa_id} ${conv.customer_name}\nDernier message : ${text.slice(0, 300)}`);
 }
@@ -344,7 +379,7 @@ async function runTool(use, num, conv) {
       `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
       [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total]);
-    await alertStaff(num.country,
+    await alertStaff(num,
       `🛒 Nouvelle commande #${o.id} (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
       `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
       `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
@@ -379,7 +414,7 @@ async function runTool(use, num, conv) {
   }
   if (use.name === 'request_human') {
     await setHuman(conv.id, true);
-    await alertStaff(num.country,
+    await alertStaff(num,
       `🙋 Client à reprendre (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
       `+${conv.wa_id} ${conv.customer_name}\nRaison : ${i.reason || '—'}`);
     return 'Conversation transférée à un conseiller.';
@@ -436,6 +471,16 @@ function extractText(m) {
 
 async function handleMessage(number, m, name) {
   if (m.type === 'reaction') return; // un 👍 sur un message n'appelle pas de réponse
+  if (await isStaff(m.from)) {
+    const now = Date.now();
+    if ((staffAck.get(m.from) || 0) < now - 12 * 3600e3) {
+      staffAck.set(m.from, now);
+      await sendWhatsApp(number.phone_number_id, m.from,
+        "✅ Alertes WhatAuto actives sur ce WhatsApp. Écrivez-moi au moins une fois par 24 h pour les recevoir en message normal (sinon elles arrivent via le modèle approuvé).")
+        .catch(e => console.error('Accusé alertes', e.message));
+    }
+    return;
+  }
   const { rows: [conv] } = await db.query(
     `INSERT INTO conversations (number_id, wa_id, customer_name, country) VALUES ($1,$2,$3,$4)
      ON CONFLICT (number_id, wa_id) DO UPDATE SET customer_name = COALESCE(NULLIF(EXCLUDED.customer_name,''), conversations.customer_name)
@@ -470,13 +515,13 @@ async function handleMessage(number, m, name) {
   } catch (e) {
     console.error('Erreur Claude', e);
     await setHuman(conv.id, true);
-    await alertStaff(num.country, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
+    await alertStaff(num, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
     out = 'Désolé, petit souci technique de notre côté. Un conseiller va vous répondre très vite 🙏';
   }
   if (!out) {
     // Réponse vide : ne jamais laisser le client sans nouvelles
     await setHuman(conv.id, true);
-    await alertStaff(num.country, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
+    await alertStaff(num, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
     out = 'Merci pour votre message ! Un conseiller va vous répondre très vite 🙏';
   }
   await reply(num, conv, out);
@@ -565,7 +610,7 @@ admin.get('/me', (_req, res) => res.json({ ok: true, ai: !!anthropic, model: MOD
 const RESOURCES = {
   offers: ['country', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'active'],
   numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
-  contacts: ['country', 'name', 'telegram_chat_id', 'active'],
+  contacts: ['country', 'name', 'whatsapp', 'telegram_chat_id', 'active'],
 };
 // Champ vide : texte → '' ; nombre → sans valeur (stock → 0)
 const NUMERIC = ['price', 'min_price', 'stock'];

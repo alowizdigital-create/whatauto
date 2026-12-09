@@ -84,13 +84,14 @@ const SCHEMAS = {
       { k: 'phone_number_id', l: 'Phone number ID (Meta)', t: 'text' },
       { k: 'active', l: 'Actif', t: 'checkbox' },
     ], cols: ['label', 'countries', 'display_phone', 'phone_number_id', 'active'] },
-  contacts: { title: 'Contacts à alerter', hint: 'Reçoivent sur Telegram les nouvelles commandes et les clients à reprendre.',
+  contacts: { title: 'Contacts à alerter', hint: "Reçoivent les nouvelles commandes et les clients à reprendre, sur WhatsApp et/ou Telegram. WhatsApp : écrivez au moins une fois par 24 h au numéro du bot depuis ce WhatsApp ; sinon il faut un modèle approuvé (Réglages → Modèle d'alerte).",
     fields: [
       { k: 'name', l: 'Nom', t: 'text' },
       { k: 'country', l: 'Pays suivi', t: 'select', o: COUNTRY },
-      { k: 'telegram_chat_id', l: 'Telegram chat ID', t: 'text' },
+      { k: 'whatsapp', l: 'WhatsApp (avec indicatif)', t: 'text', ph: 'ex : 237 6XX XX XX XX' },
+      { k: 'telegram_chat_id', l: 'Telegram chat ID (facultatif)', t: 'text' },
       { k: 'active', l: 'Actif', t: 'checkbox' },
-    ], cols: ['name', 'country', 'telegram_chat_id', 'active'] },
+    ], cols: ['name', 'country', 'whatsapp', 'telegram_chat_id', 'active'] },
 };
 const SETTINGS = [
   ['business_name', 'Nom de la boutique', 'text'],
@@ -98,6 +99,7 @@ const SETTINGS = [
   ['payment', 'Politique de paiement', 'textarea'],
   ['delivery', 'Politique de livraison', 'textarea'],
   ['rules', 'Règles supplémentaires (garantie, retours, horaires, FAQ…)', 'textarea'],
+  ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
 const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['numbers', 'Numéros'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
 
