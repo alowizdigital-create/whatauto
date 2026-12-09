@@ -727,7 +727,10 @@ admin.post('/conversations/:id(\\d+)/send', wrap(async (req, res) => {
 }));
 
 app.use('/api/admin', admin);
-app.use(express.static(new URL('./public', import.meta.url).pathname));
+// La page d'admin est toujours revérifiée : après un déploiement, le navigateur charge la nouvelle version
+app.use(express.static(new URL('./public', import.meta.url).pathname, {
+  setHeaders: (res, path) => { if (path.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+}));
 
 await initDb();
 app.listen(PORT, () => console.log(`WhatAuto démarré sur le port ${PORT} (modèle ${MODEL})`));
