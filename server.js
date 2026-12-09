@@ -17,6 +17,13 @@ const db = new pg.Pool({ connectionString: env.DATABASE_URL });
 const anthropic = env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }) : null;
 
 const COUNTRY_NAMES = { CM: 'Cameroun', CF: 'Centrafrique' };
+const PHONE_PREFIX = { '237': 'CM', '236': 'CF' };
+const servedCountries = num => (num.countries?.length ? num.countries : [num.country]);
+// Pays de livraison deviné : indicatif du client s'il fait partie des pays de vente du numéro, sinon pays principal
+function guessCountry(num, waId) {
+  const byPrefix = PHONE_PREFIX[String(waId).slice(0, 3)];
+  return byPrefix && servedCountries(num).includes(byPrefix) ? byPrefix : num.country;
+}
 const MAX_PHOTOS_PER_OFFER = 4;
 const MAX_PHOTOS_PER_SEND = 10;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
@@ -75,6 +82,10 @@ async function initDb() {
     -- Prix plancher facultatif : dernier prix accepté si le client demande un rabais
     ALTER TABLE offers ADD COLUMN IF NOT EXISTS min_price integer;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS total integer;
+    -- Un numéro peut vendre dans plusieurs pays ; le pays de livraison est mémorisé par conversation
+    ALTER TABLE numbers ADD COLUMN IF NOT EXISTS countries text[];
+    UPDATE numbers SET countries = ARRAY[country] WHERE countries IS NULL OR cardinality(countries) = 0;
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS country text;
   `);
   for (const [k, v] of Object.entries(SETTING_DEFAULTS)) {
     await db.query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', [k, v]);
@@ -246,6 +257,15 @@ const TOOLS = [
     },
   },
   {
+    name: 'set_delivery_country',
+    description: "Change le pays de livraison du client (et donc le catalogue, les prix et les stocks utilisés). À appeler dès que le client indique qu'il est, ou veut être livré, dans un autre pays que celui indiqué.",
+    input_schema: {
+      type: 'object',
+      properties: { country: { type: 'string', enum: ['CM', 'CF'], description: 'CM = Cameroun, CF = Centrafrique' } },
+      required: ['country'],
+    },
+  },
+  {
     name: 'request_human',
     description: "Transfère la conversation à un conseiller humain (le bot cesse de répondre). À utiliser si le client le demande, est mécontent, ou si l'information n'est pas dans le catalogue.",
     input_schema: {
@@ -256,14 +276,14 @@ const TOOLS = [
   },
 ];
 
-function buildSystem(country, offers, s) {
+function buildSystem(country, offers, s, served = [country]) {
   const catalog = offers.length
     ? offers.map(o => `- [réf ${o.id}] ${o.name} — ${fcfa(o.price)}` +
         `${o.price != null && o.min_price != null && o.min_price < o.price ? ` (prix plancher CONFIDENTIEL : ${fcfa(o.min_price)})` : ' (prix ferme, pas de rabais)'} — ${o.stock > 0 ? `en stock (${o.stock})` : 'ÉPUISÉ'}` +
         ` — livraison : ${o.delivery_delay || 'délai à confirmer'} — ${o.photos ? `${o.photos} photo(s)` : 'pas de photo'}` +
         `${o.description ? `\n  ${o.description}` : ''}`).join('\n')
     : '(aucun produit en vente actuellement)';
-  return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Le client écrit depuis le pays : ${COUNTRY_NAMES[country]}.
+  return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Pays de livraison du client : ${COUNTRY_NAMES[country]}.${served.length > 1 ? ` La boutique vend aussi en ${served.filter(c => c !== country).map(c => COUNTRY_NAMES[c]).join(', ')} : si le client dit qu'il est ou veut être livré là-bas, appelle set_delivery_country avant de parler produits ou prix (les catalogues, prix et stocks sont différents selon le pays).` : ''}
 Réponds dans la langue du client (français par défaut, anglais s'il écrit en anglais).
 Ton : ${s.tone}
 
@@ -351,6 +371,12 @@ async function runTool(use, num, conv) {
     return (names.length ? `Photos envoyées au client : ${names.join(', ')}.` : 'Aucune photo envoyée.') +
       (missing.length ? ` Pas de photo disponible pour les réf. ${missing.join(', ')}.` : '');
   }
+  if (use.name === 'set_delivery_country') {
+    if (!servedCountries(num).includes(i.country)) return `Ce numéro ne vend pas en ${COUNTRY_NAMES[i.country] || i.country}. Pays de livraison inchangé.`;
+    await db.query('UPDATE conversations SET country = $2 WHERE id = $1', [conv.id, i.country]);
+    conv.country = num.country = i.country; // num est ici la copie propre à cette conversation
+    return `Pays de livraison : ${COUNTRY_NAMES[i.country]}. Le catalogue a été mis à jour, utilise-le pour la suite.`;
+  }
   if (use.name === 'request_human') {
     await setHuman(conv.id, true);
     await alertStaff(num.country,
@@ -362,13 +388,19 @@ async function runTool(use, num, conv) {
 }
 
 async function askClaude(num, conv, image) {
-  const [{ rows: offers }, s, { rows: hist }] = await Promise.all([
-    db.query(`SELECT o.*, (SELECT count(*)::int FROM photos p WHERE p.offer_id = o.id) AS photos
-              FROM offers o WHERE o.active AND o.country = $1 ORDER BY o.name`, [num.country]),
+  const served = servedCountries(num);
+  const tools = served.length > 1 ? TOOLS : TOOLS.filter(t => t.name !== 'set_delivery_country');
+  const [s, { rows: hist }] = await Promise.all([
     getSettings(),
     db.query('SELECT role, content FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20', [conv.id]),
   ]);
-  const system = [{ type: 'text', text: buildSystem(num.country, offers, s), cache_control: { type: 'ephemeral' } }];
+  const loadSystem = async () => {
+    const { rows: offers } = await db.query(
+      `SELECT o.*, (SELECT count(*)::int FROM photos p WHERE p.offer_id = o.id) AS photos
+       FROM offers o WHERE o.active AND o.country = $1 ORDER BY o.name`, [num.country]);
+    return [{ type: 'text', text: buildSystem(num.country, offers, s, served), cache_control: { type: 'ephemeral' } }];
+  };
+  let system = await loadSystem();
   const messages = toMessages(hist.reverse());
   const last = messages[messages.length - 1];
   if (image && last?.role === 'user') {
@@ -377,16 +409,18 @@ async function askClaude(num, conv, image) {
       { type: 'text', text: last.content },
     ];
   }
-  for (let step = 0; step < 4; step++) {
-    const r = await anthropic.messages.create({ model: MODEL, max_tokens: 800, system, tools: TOOLS, messages });
+  for (let step = 0; step < 5; step++) {
+    const r = await anthropic.messages.create({ model: MODEL, max_tokens: 800, system, tools, messages });
     const uses = r.content.filter(b => b.type === 'tool_use');
     if (r.stop_reason !== 'tool_use' || !uses.length) {
       return r.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
     }
     messages.push({ role: 'assistant', content: r.content });
     const results = [];
+    const before = num.country;
     for (const u of uses) results.push({ type: 'tool_result', tool_use_id: u.id, content: await runTool(u, num, conv) });
     messages.push({ role: 'user', content: results });
+    if (num.country !== before) system = await loadSystem(); // nouveau pays : nouveau catalogue
   }
   return '';
 }
@@ -400,12 +434,19 @@ function extractText(m) {
   return null;
 }
 
-async function handleMessage(num, m, name) {
+async function handleMessage(number, m, name) {
   if (m.type === 'reaction') return; // un 👍 sur un message n'appelle pas de réponse
   const { rows: [conv] } = await db.query(
-    `INSERT INTO conversations (number_id, wa_id, customer_name) VALUES ($1,$2,$3)
+    `INSERT INTO conversations (number_id, wa_id, customer_name, country) VALUES ($1,$2,$3,$4)
      ON CONFLICT (number_id, wa_id) DO UPDATE SET customer_name = COALESCE(NULLIF(EXCLUDED.customer_name,''), conversations.customer_name)
-     RETURNING *`, [num.id, m.from, name]);
+     RETURNING *`, [number.id, m.from, name, guessCountry(number, m.from)]);
+  // Pays absent (ancienne conversation) ou plus vendu par ce numéro : on le redevine
+  if (!conv.country || !servedCountries(number).includes(conv.country)) {
+    conv.country = guessCountry(number, m.from);
+    await db.query('UPDATE conversations SET country = $2 WHERE id = $1', [conv.id, conv.country]);
+  }
+  // Copie du numéro avec le pays de livraison de ce client : catalogue, commandes et alertes suivent ce pays
+  const num = { ...number, country: conv.country };
   const text = extractText(m);
   const stored = text ? text.slice(0, 4000) : `[${m.type}]`;
   await saveMessage(conv.id, 'user', stored);
@@ -523,11 +564,13 @@ admin.get('/me', (_req, res) => res.json({ ok: true, ai: !!anthropic, model: MOD
 // CRUD générique (colonnes autorisées uniquement)
 const RESOURCES = {
   offers: ['country', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'active'],
-  numbers: ['label', 'country', 'phone_number_id', 'display_phone', 'active'],
+  numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
   contacts: ['country', 'name', 'telegram_chat_id', 'active'],
 };
+// Champ vide : texte → '' ; nombre → sans valeur (stock → 0)
+const NUMERIC = ['price', 'min_price', 'stock'];
 const pick = (res, body) => RESOURCES[res].filter(c => body[c] !== undefined)
-  .map(c => [c, body[c] === '' || body[c] === null ? (c === 'stock' ? 0 : null) : body[c]]);
+  .map(c => [c, body[c] !== '' && body[c] !== null ? body[c] : c === 'stock' ? 0 : NUMERIC.includes(c) ? null : '']);
 
 admin.get('/:res(offers|numbers|contacts)', wrap(async (req, res) => {
   if (req.params.res === 'offers') {
@@ -537,6 +580,11 @@ admin.get('/:res(offers|numbers|contacts)', wrap(async (req, res) => {
   res.json((await db.query(`SELECT * FROM ${req.params.res} ORDER BY id`)).rows);
 }));
 function checkPrices(res, body) {
+  if (res === 'numbers' && body.countries !== undefined) {
+    const list = [...new Set([].concat(body.countries || []))].filter(c => COUNTRY_NAMES[c]);
+    if (body.country && !list.includes(body.country)) list.unshift(body.country); // le pays principal est toujours vendu
+    body.countries = list;
+  }
   if (res !== 'offers') return;
   const p = body.price === '' ? null : body.price, m = body.min_price === '' ? null : body.min_price;
   if (m != null && p != null && Number(m) > Number(p)) throw new Error('Le prix plancher doit être inférieur ou égal au prix normal');
@@ -608,7 +656,7 @@ admin.put('/orders/:id(\\d+)', wrap(async (req, res) => {
 
 admin.get('/conversations', wrap(async (_req, res) => {
   res.json((await db.query(`
-    SELECT c.*, n.label AS number_label, n.country,
+    SELECT c.*, n.label AS number_label, COALESCE(c.country, n.country) AS country,
       (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message
     FROM conversations c JOIN numbers n ON n.id = c.number_id
     ORDER BY c.last_message_at DESC LIMIT 300`)).rows);

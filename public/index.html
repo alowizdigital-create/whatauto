@@ -75,14 +75,15 @@ const SCHEMAS = {
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
     ], cols: ['country', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'photos', 'active'] },
-  numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API.",
+  numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API. Un numéro peut vendre dans les deux pays : le client reçoit le catalogue de son pays d'après son indicatif (+237 Cameroun, +236 Centrafrique), et l'IA change de catalogue s'il dit être livré dans l'autre pays.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
-      { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'country', l: 'Pays principal (clients d\'un autre indicatif)', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'countries', l: 'Pays de vente', t: 'multi', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
       { k: 'display_phone', l: 'Numéro affiché', t: 'text', ph: '+237 6…' },
       { k: 'phone_number_id', l: 'Phone number ID (Meta)', t: 'text' },
       { k: 'active', l: 'Actif', t: 'checkbox' },
-    ], cols: ['label', 'country', 'display_phone', 'phone_number_id', 'active'] },
+    ], cols: ['label', 'countries', 'display_phone', 'phone_number_id', 'active'] },
   contacts: { title: 'Contacts à alerter', hint: 'Reçoivent sur Telegram les nouvelles commandes et les clients à reprendre.',
     fields: [
       { k: 'name', l: 'Nom', t: 'text' },
@@ -185,6 +186,8 @@ async function start() {
 }
 
 function field(f, value) {
+  if (f.t === 'multi') return h('div', { class: 'wide' }, h('label', {}, f.l), h('div', { class: 'row' },
+    Object.entries(f.o).map(([v, l]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, value: v, checked: (value || ['CM']).includes(v) }), l))));
   if (f.t === 'checkbox') return h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, checked: value ?? true }), f.l);
   let input;
   if (f.t === 'select') input = h('select', { name: f.k }, Object.entries(f.o).map(([v, l]) => h('option', { value: v }, l)));
@@ -196,6 +199,7 @@ function field(f, value) {
 function readForm(form, fields) {
   const out = {};
   for (const f of fields) {
+    if (f.t === 'multi') { out[f.k] = [...form.querySelectorAll(`input[name="${f.k}"]:checked`)].map(i => i.value); continue; }
     const el = form.elements[f.k];
     out[f.k] = f.t === 'checkbox' ? el.checked : f.t === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value.trim();
   }
@@ -204,6 +208,7 @@ function readForm(form, fields) {
 function cell(f, v) {
   if (!f) return v ?? '';
   if (f.t === 'checkbox') return v ? '✅' : '—';
+  if (f.t === 'multi') return (v || []).map(x => f.o[x] || x).join(' + ');
   if (f.t === 'select') return f.o[v] || v;
   if (f.k === 'price' || f.k === 'min_price') return fmtPrice(v);
   return v ?? '';
@@ -229,7 +234,7 @@ async function crudView(res, main) {
     form.scrollIntoView({ behavior: 'smooth' });
   };
   const draw = () => {
-    const list = rows.filter(r => !filter.value || r.country === filter.value || r.country === 'ALL');
+    const list = rows.filter(r => !filter.value || r.country === filter.value || r.country === 'ALL' || (r.countries || []).includes(filter.value));
     tbody.replaceChildren(...list.map(r => h('tr', {},
       sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k]))),
       h('td', {}, h('div', { class: 'row' },
