@@ -601,7 +601,10 @@ admin.put('/:res(offers|numbers|contacts)/:id(\\d+)', wrap(async (req, res) => {
   if (!cols.length) return res.status(400).json({ error: 'Rien à modifier' });
   const extra = req.params.res === 'offers' ? ', updated_at = now()' : '';
   const sql = `UPDATE ${req.params.res} SET ${cols.map((c, i) => `${c[0]} = $${i + 1}`).join(', ')}${extra} WHERE id = $${cols.length + 1} RETURNING *`;
-  res.json((await db.query(sql, [...cols.map(c => c[1]), req.params.id])).rows[0]);
+  const row = (await db.query(sql, [...cols.map(c => c[1]), req.params.id])).rows[0];
+  // Pays de vente modifiés : le pays de chaque client de ce numéro sera redeviné à son prochain message
+  if (req.params.res === 'numbers') await db.query('UPDATE conversations SET country = NULL WHERE number_id = $1', [req.params.id]);
+  res.json(row);
 }));
 admin.delete('/:res(offers|numbers|contacts)/:id(\\d+)', wrap(async (req, res) => {
   await db.query(`DELETE FROM ${req.params.res} WHERE id = $1`, [req.params.id]);
