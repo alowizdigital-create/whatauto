@@ -92,7 +92,20 @@ async function initDb() {
     -- Alertes possibles sur WhatsApp (numéro perso de l'équipe) en plus de Telegram
     ALTER TABLE contacts ADD COLUMN IF NOT EXISTS whatsapp text NOT NULL DEFAULT '';
     ALTER TABLE contacts ALTER COLUMN telegram_chat_id SET DEFAULT '';
+    -- Images échangées affichées dans la plateforme (photos des clients et images envoyées par le conseiller)
+    CREATE TABLE IF NOT EXISTS media (
+      id bigserial PRIMARY KEY, mime text NOT NULL, data bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS photo_id integer;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id bigint REFERENCES media(id) ON DELETE SET NULL;
   `);
+  // Messages lus dans la plateforme : à la création de la colonne, l'historique existant est considéré comme lu
+  const { rowCount: hasRead } = await db.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_name = 'conversations' AND column_name = 'read_id'");
+  if (!hasRead) {
+    await db.query('ALTER TABLE conversations ADD COLUMN read_id bigint NOT NULL DEFAULT 0');
+    await db.query('UPDATE conversations c SET read_id = COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id), 0)');
+  }
+  await db.query("DELETE FROM media WHERE created_at < now() - interval '120 days'");
   for (const [k, v] of Object.entries(SETTING_DEFAULTS)) {
     await db.query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', [k, v]);
   }
@@ -180,6 +193,9 @@ async function photoMediaId(photoId, phoneNumberId, fresh = false) {
   return id;
 }
 
+const storeMedia = async (mime, data) =>
+  (await db.query('INSERT INTO media (mime, data) VALUES ($1,$2) RETURNING id', [mime, data])).rows[0].id;
+
 async function sendPhoto(phoneNumberId, to, photoId, caption) {
   const send = async fresh => postMessage(phoneNumberId,
     { to, type: 'image', image: { id: await photoMediaId(photoId, phoneNumberId, fresh), ...(caption ? { caption } : {}) } });
@@ -240,9 +256,9 @@ async function isStaff(waId) {
   return rows.some(c => digits(c.whatsapp) === digits(waId));
 }
 
-async function saveMessage(convId, role, content, source = role === 'user' ? 'client' : 'bot') {
-  await db.query('INSERT INTO messages (conversation_id, role, source, content) VALUES ($1,$2,$3,$4)',
-    [convId, role, source, content]);
+async function saveMessage(convId, role, content, source = role === 'user' ? 'client' : 'bot', { photoId = null, mediaId = null } = {}) {
+  await db.query('INSERT INTO messages (conversation_id, role, source, content, photo_id, media_id) VALUES ($1,$2,$3,$4,$5,$6)',
+    [convId, role, source, content, photoId, mediaId]);
   await db.query('UPDATE conversations SET last_message_at = now() WHERE id = $1', [convId]);
 }
 
@@ -411,13 +427,14 @@ async function runTool(use, num, conv) {
     for (const r of rows) {
       const n = sent.get(r.id) || 0;
       if (n >= MAX_PHOTOS_PER_OFFER || [...sent.values()].reduce((a, b) => a + b, 0) >= MAX_PHOTOS_PER_SEND) continue;
-      await sendPhoto(num.phone_number_id, conv.wa_id, r.photo_id, n === 0 ? `${r.name} — ${fcfa(r.price)}` : '');
+      const caption = n === 0 ? `${r.name} — ${fcfa(r.price)}` : '';
+      await sendPhoto(num.phone_number_id, conv.wa_id, r.photo_id, caption);
+      await saveMessage(conv.id, 'assistant', `[Photo envoyée : ${r.name}]${caption ? ' ' + caption : ''}`, 'bot', { photoId: r.photo_id });
       sent.set(r.id, n + 1);
     }
     const names = rows.filter((r, k) => sent.has(r.id) && rows.findIndex(x => x.id === r.id) === k)
       .map(r => `${r.name} (${sent.get(r.id)})`);
     const missing = refs.filter(id => !sent.has(id));
-    if (names.length) await saveMessage(conv.id, 'assistant', `[Photos envoyées : ${names.join(', ')}]`);
     return (names.length ? `Photos envoyées au client : ${names.join(', ')}.` : 'Aucune photo envoyée.') +
       (missing.length ? ` Pas de photo disponible pour les réf. ${missing.join(', ')}.` : '');
   }
@@ -509,7 +526,14 @@ async function handleMessage(number, m, name) {
   const num = { ...number, country: conv.country };
   const text = extractText(m);
   const stored = text ? text.slice(0, 4000) : `[${m.type}]`;
-  await saveMessage(conv.id, 'user', stored);
+  let image = null, mediaId = null;
+  if (m.type === 'image' && m.image?.id) {
+    // Si la photo ne peut pas être lue, le message est gardé sans image (Claude voit seulement « [Photo envoyée…] »)
+    image = await downloadMedia(m.image.id).catch(e => { console.error('Photo client', e.message); return null; });
+    if (image && image.data.length <= 8e6) mediaId = await storeMedia(image.mime, image.data);
+    if (image && (!['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) || image.data.length > 4.5e6)) image = null;
+  }
+  await saveMessage(conv.id, 'user', stored, 'client', { mediaId });
   if (conv.human_mode) { await alertWaiting(num, conv, stored); return; }
   if (!rateOk(`${num.id}:${m.from}`)) return;
   if (!text) {
@@ -520,12 +544,6 @@ async function handleMessage(number, m, name) {
 
   let out;
   try {
-    let image = null;
-    if (m.type === 'image' && m.image?.id) {
-      // Si la photo ne peut pas être lue, Claude répond quand même (il voit seulement « [Photo envoyée…] »)
-      image = await downloadMedia(m.image.id).catch(e => { console.error('Photo client', e.message); return null; });
-      if (image && (!['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) || image.data.length > 4.5e6)) image = null;
-    }
     out = await askClaude(num, conv, image);
   } catch (e) {
     console.error('Erreur Claude', e);
@@ -718,12 +736,23 @@ admin.put('/orders/:id(\\d+)', wrap(async (req, res) => {
 admin.get('/conversations', wrap(async (_req, res) => {
   res.json((await db.query(`
     SELECT c.*, n.label AS number_label, COALESCE(c.country, n.country) AS country,
-      (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message
-    FROM conversations c JOIN numbers n ON n.id = c.number_id
+      l.content AS last_message, l.role AS last_role, (l.photo_id IS NOT NULL OR l.media_id IS NOT NULL) AS last_image,
+      (SELECT count(*)::int FROM messages u WHERE u.conversation_id = c.id AND u.role = 'user' AND u.id > c.read_id) AS unread
+    FROM conversations c
+    LEFT JOIN LATERAL (SELECT content, role, photo_id, media_id FROM messages m WHERE m.conversation_id = c.id ORDER BY id DESC LIMIT 1) l ON true JOIN numbers n ON n.id = c.number_id
     ORDER BY c.last_message_at DESC LIMIT 300`)).rows);
 }));
 admin.get('/conversations/:id(\\d+)/messages', wrap(async (req, res) => {
   res.json((await db.query('SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 200', [req.params.id])).rows.reverse());
+}));
+admin.post('/conversations/:id(\\d+)/read', wrap(async (req, res) => {
+  await db.query('UPDATE conversations c SET read_id = COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id), 0) WHERE id = $1', [req.params.id]);
+  res.json({ ok: true });
+}));
+admin.get('/media/:id(\\d+)', wrap(async (req, res) => {
+  const { rows: [p] } = await db.query('SELECT mime, data FROM media WHERE id = $1', [req.params.id]);
+  if (!p) return res.sendStatus(404);
+  res.set('Cache-Control', 'private, max-age=86400').type(p.mime).send(p.data);
 }));
 admin.post('/conversations/:id(\\d+)/human', wrap(async (req, res) => {
   await setHuman(req.params.id, !!req.body.human);
@@ -754,7 +783,8 @@ admin.post('/conversations/:id(\\d+)/image', express.raw({ type: IMAGE_TYPES, li
   const caption = String(req.query.caption || '').trim().slice(0, 1000);
   const id = await uploadMedia(row.phone_number_id, req.body, mime);
   await postMessage(row.phone_number_id, { to: row.wa_id, type: 'image', image: { id, ...(caption ? { caption } : {}) } });
-  await saveMessage(row.id, 'assistant', `[Photo envoyée]${caption ? ' ' + caption : ''}`, 'human');
+  await saveMessage(row.id, 'assistant', `[Photo envoyée]${caption ? ' ' + caption : ''}`, 'human',
+    { mediaId: await storeMedia(mime, req.body) });
   res.json({ ok: true });
 }));
 admin.get('/conversations/:id(\\d+)/product-photos', wrap(async (req, res) => {
@@ -772,7 +802,7 @@ admin.post('/conversations/:id(\\d+)/product-photo', wrap(async (req, res) => {
   if (!p) return res.status(404).json({ error: 'Photo introuvable' });
   const caption = String(req.body.caption || '').trim().slice(0, 1000);
   await sendPhoto(row.phone_number_id, row.wa_id, p.id, caption);
-  await saveMessage(row.id, 'assistant', `[Photo envoyée : ${p.name}]${caption ? ' ' + caption : ''}`, 'human');
+  await saveMessage(row.id, 'assistant', `[Photo envoyée : ${p.name}]${caption ? ' ' + caption : ''}`, 'human', { photoId: p.id });
   res.json({ ok: true });
 }));
 

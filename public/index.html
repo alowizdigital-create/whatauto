@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WhatAuto Admin</title>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2128; --muted:#6a737d; --line:#e1e4e8; --accent:#128c4a; --danger:#c0392b; --bubble:#e8f5ee; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0f1418; --card:#182027; --text:#e6edf3; --muted:#8b98a5; --line:#2a343d; --accent:#25d366; --danger:#ff6b5b; --bubble:#173326; } }
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2128; --muted:#6a737d; --line:#e1e4e8; --accent:#128c4a; --danger:#c0392b; --bubble:#d9fdd3; --chatbg:#efeae2; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1418; --card:#182027; --text:#e6edf3; --muted:#8b98a5; --line:#2a343d; --accent:#25d366; --danger:#ff6b5b; --bubble:#144d37; --chatbg:#0b141a; } }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
   header { display:flex; align-items:center; gap:16px; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
@@ -55,6 +55,55 @@
   .photos { display:flex; gap:12px; flex-wrap:wrap; margin:12px 0; }
   .photos figure { margin:0; width:140px; text-align:center; }
   .photos img { width:140px; height:140px; object-fit:cover; border-radius:8px; border:1px solid var(--line); display:block; margin-bottom:4px; }
+  /* Conversations façon messagerie */
+  main.full { max-width:none; padding:8px; }
+  .wa { display:grid; grid-template-columns:minmax(280px, 400px) 1fr; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--card); }
+  .wa-side { display:flex; flex-direction:column; border-right:1px solid var(--line); min-height:0; }
+  .wa-side .top { padding:12px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid var(--line); }
+  .wa-side input[type=search] { border-radius:20px; padding:8px 14px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { border:1px solid var(--line); border-radius:99px; padding:3px 12px; background:none; color:var(--text); cursor:pointer; font:inherit; font-size:13px; }
+  .chip.on { background:var(--bubble); border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .wa-list { overflow-y:auto; flex:1; }
+  .ci { display:flex; gap:12px; padding:10px 12px 0; cursor:pointer; align-items:center; }
+  .ci:hover, .ci.on { background:var(--bg); }
+  .av { width:48px; height:48px; border-radius:50%; flex:none; display:grid; place-items:center; color:#fff; font-weight:600; font-size:17px; }
+  .ci .mid { flex:1; min-width:0; border-bottom:1px solid var(--line); padding-bottom:10px; }
+  .ci .l1, .ci .l2 { display:flex; gap:8px; align-items:center; }
+  .ci .name { flex:1; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ci .time { font-size:12px; color:var(--muted); white-space:nowrap; }
+  .ci.unread .time { color:var(--accent); font-weight:600; }
+  .ci .prev { flex:1; font-size:13.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ci.unread .prev { color:var(--text); font-weight:500; }
+  .ci .sub { font-size:11px; color:var(--muted); }
+  .badge { background:var(--accent); color:#fff; border-radius:99px; min-width:20px; height:20px; padding:0 6px; font-size:12px; font-weight:700; display:inline-grid; place-items:center; }
+  .navbadge { margin-left:6px; }
+  .tag-h { font-size:11px; color:var(--danger); border:1px solid var(--danger); border-radius:99px; padding:0 6px; white-space:nowrap; }
+  .wa-chat { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--chatbg); }
+  .wa-head { display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--card); border-bottom:1px solid var(--line); }
+  .wa-body { flex:1; overflow-y:auto; padding:16px 6%; display:flex; flex-direction:column; gap:4px; }
+  .b { max-width:65%; padding:6px 9px 4px; border-radius:8px; background:var(--card); box-shadow:0 1px 1px rgba(0,0,0,.08); white-space:pre-wrap; word-wrap:break-word; align-self:flex-start; }
+  .b.me { align-self:flex-end; background:var(--bubble); }
+  .b img { display:block; max-width:min(300px, 100%); max-height:320px; border-radius:6px; margin:0 -3px 4px; cursor:zoom-in; }
+  .b .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
+  .day { align-self:center; font-size:12px; background:var(--card); color:var(--muted); padding:3px 10px; border-radius:8px; margin:8px 0; box-shadow:0 1px 1px rgba(0,0,0,.06); }
+  .banner { padding:8px 14px; font-size:13px; background:var(--card); color:var(--danger); border-bottom:1px solid var(--line); }
+  .wa-foot { display:flex; gap:6px; align-items:flex-end; padding:8px 10px; background:var(--card); border-top:1px solid var(--line); }
+  .wa-foot textarea { min-height:42px; max-height:140px; resize:none; border-radius:20px; padding:10px 14px; }
+  .ib { width:42px; height:42px; border-radius:50%; border:0; background:none; font-size:20px; cursor:pointer; color:var(--muted); flex:none; }
+  .ib.send { background:var(--accent); color:#fff; }
+  .shelf { padding:8px 10px; background:var(--card); border-top:1px solid var(--line); max-height:240px; overflow-y:auto; }
+  .empty { margin:auto; text-align:center; color:var(--muted); }
+  .back { display:none; }
+  .who { min-width:0; } .who div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wa-head .btn { white-space:nowrap; }
+  @media (max-width:800px) {
+    .wa { grid-template-columns:1fr; } .wa.open .wa-side { display:none; } .wa:not(.open) .wa-chat { display:none; }
+    .back { display:inline-block; width:32px; } .b { max-width:85%; }
+    .wa-head { gap:8px; padding:8px; } .wa-head .btn { padding:6px 10px; font-size:13px; }
+    header { gap:8px; padding:8px; } header .pill { display:none; } header h1 { flex:1; }
+    nav { order:3; flex-basis:100%; flex-wrap:nowrap; overflow-x:auto; } nav button { padding:6px 8px; white-space:nowrap; } .wa-body { padding:12px 8px; } main.full { padding:4px; }
+  }
 </style>
 </head>
 <body>
@@ -160,6 +209,7 @@ async function api(method, url, body) {
 }
 
 function showLogin() {
+  stopPolling(); convState.loaded = false; convState.list = [];
   const pw = h('input', { type: 'password', placeholder: 'Mot de passe administrateur', autocomplete: 'current-password' });
   const err = h('p', { class: 'err' });
   const go = async e => { e.preventDefault(); try { await api('POST', '/api/login', { password: pw.value }); start(); } catch (x) { err.textContent = x.message; } };
@@ -170,6 +220,7 @@ function showLogin() {
 }
 
 let current = 'orders';
+let goTab = () => {};
 async function start() {
   let me;
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
@@ -177,7 +228,11 @@ async function start() {
   const main = h('main');
   const render = tab => {
     current = tab;
-    nav.replaceChildren(...TABS.map(([k, l]) => h('button', { class: k === tab ? 'on' : '', onclick: () => render(k) }, l)));
+    convState.onUpdate = null; window.onresize = null;
+    main.classList.toggle('full', tab === 'conversations');
+    nav.replaceChildren(...TABS.map(([k, l]) => h('button', { class: k === tab ? 'on' : '', onclick: () => render(k) }, l,
+      k === 'conversations' ? h('span', { class: 'badge navbadge', id: 'nav-unread', style: 'display:none' }) : null)));
+    updateTotals();
     const view = { orders: ordersView, conversations: convView, settings: settingsView }[tab] || (m => crudView(tab, m));
     view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
   };
@@ -186,7 +241,9 @@ async function start() {
       h('span', { class: 'pill' }, me.ai ? 'IA active · ' + me.model : 'IA inactive (clé API manquante)'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, 'Déconnexion')),
     main);
+  goTab = render;
   render(current);
+  startPolling();
 }
 
 function field(f, value) {
@@ -326,19 +383,139 @@ async function ordersView(main) {
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
 }
 
+// ---------- Conversations (style messagerie : non lus, notifications, photos) ----------
+const convState = { list: [], loaded: false, openId: null, filter: 'all', q: '', onUpdate: null };
+let pollTimer = null, audioCtx = null;
+const AV_COLORS = ['#e57373', '#64b5f6', '#81c784', '#ffb74d', '#ba68c8', '#4db6ac', '#f06292', '#7986cb', '#a1887f', '#4dd0e1'];
+
+function avatar(name, key, size) {
+  let x = 0; for (const ch of String(key)) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
+  const init = String(name || '').trim().split(/\s+/).filter(Boolean).map(w => Array.from(w)[0]).join('').slice(0, 4);
+  return h('div', { class: 'av', style: `background:${AV_COLORS[x % AV_COLORS.length]}${size ? `;width:${size}px;height:${size}px` : ''}` },
+    Array.from(init).slice(0, 2).join('').toUpperCase() || '?');
+}
+const sameDay = (a, b) => a.toDateString() === b.toDateString();
+function shortTime(d) {
+  d = new Date(d); const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  if (sameDay(d, now)) return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay(d, y)) return 'Hier';
+  if (now - d < 6 * 864e5) return d.toLocaleDateString('fr-FR', { weekday: 'long' });
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+function dayLabel(d) {
+  d = new Date(d); const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  if (sameDay(d, now)) return "Aujourd'hui";
+  if (sameDay(d, y)) return 'Hier';
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+const convName = c => c.customer_name || '+' + c.wa_id;
+const stripPhotoTag = t => String(t || '').replace(/^\[Photos? envoyées?[^\]]*\]\s?/, '');
+function preview(c) {
+  const who = c.last_role === 'assistant' ? 'Vous : ' : '';
+  if (c.last_image) return who + '📷 ' + (stripPhotoTag(c.last_message) || 'Photo');
+  return who + (c.last_message || '');
+}
+
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.connect(g); g.connect(audioCtx.destination);
+    o.frequency.value = 880; g.gain.setValueAtTime(0.15, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
+    o.start(); o.stop(audioCtx.currentTime + 0.35);
+  } catch {}
+}
+function notifyNew(c) {
+  const viewing = current === 'conversations' && convState.openId === c.id && !document.hidden;
+  if (viewing) return;
+  beep();
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(convName(c) + (c.human_mode ? ' (attend un conseiller)' : ''), { body: preview(c), tag: 'conv' + c.id });
+    n.onclick = () => { window.focus(); convState.openId = c.id; goTab('conversations'); n.close(); };
+  }
+}
+function updateTotals() {
+  const total = convState.list.reduce((a, c) => a + (c.unread || 0), 0);
+  document.title = (total ? `(${total}) ` : '') + 'WhatAuto Admin';
+  const b = document.getElementById('nav-unread');
+  if (b) { b.textContent = total; b.style.display = total ? '' : 'none'; }
+}
+function onConvs(list) {
+  const prev = new Map(convState.list.map(c => [c.id, c]));
+  if (convState.loaded) for (const c of list) if ((c.unread || 0) > (prev.get(c.id)?.unread || 0)) notifyNew(c);
+  convState.list = list; convState.loaded = true;
+  updateTotals();
+  convState.onUpdate?.();
+}
+async function poll() {
+  // Sans barre de chargement : la liste est rafraîchie en arrière-plan toutes les 5 s
+  try {
+    const r = await fetch('/api/admin/conversations');
+    if (r.status === 401) { stopPolling(); return; }
+    if (r.ok) onConvs(await r.json());
+  } catch {}
+}
+function startPolling() { stopPolling(); poll(); pollTimer = setInterval(poll, 5000); }
+function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
+
 async function convView(main) {
-  const convs = await api('GET', '/api/admin/conversations');
-  const list = h('div');
-  const detail = h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Sélectionnez une conversation.'));
-  const open = async c => {
-    [...list.children].forEach(el => el.classList.toggle('on', el.dataset.id == c.id));
-    const msgs = await api('GET', `/api/admin/conversations/${c.id}/messages`);
-    const box = h('div', { class: 'msgs' }, msgs.map(m => h('div', { class: 'msg ' + m.role }, m.content,
-      h('small', {}, fmtDate(m.created_at) + (m.role === 'assistant' ? (m.source === 'human' ? ' · conseiller' : ' · IA') : '')))));
-    const input = h('textarea', { placeholder: 'Répondre en tant que conseiller… (sert aussi de légende pour une photo)', style: 'min-height:60px' });
-    const err = h('p', { class: 'err' });
+  const st = convState;
+  if (!st.loaded) onConvs(await api('GET', '/api/admin/conversations'));
+  const wa = h('div', { class: 'wa' });
+  const listBox = h('div', { class: 'wa-list' });
+  const chat = h('div', { class: 'wa-chat' });
+  const fit = () => { wa.style.height = Math.max(380, window.innerHeight - wa.getBoundingClientRect().top - 12) + 'px'; };
+
+  const search = h('input', { type: 'search', placeholder: 'Rechercher un nom ou un numéro', value: st.q, oninput: e => { st.q = e.target.value; drawList(); } });
+  const chips = h('div', { class: 'chips' });
+  const notifBox = h('div');
+  const drawChips = () => {
+    const counts = { all: st.list.length, unread: st.list.filter(c => c.unread).length, human: st.list.filter(c => c.human_mode).length };
+    chips.replaceChildren(...[['all', 'Tous'], ['unread', 'Non lus'], ['human', 'Mode humain']].map(([k, l]) =>
+      h('button', { class: 'chip' + (st.filter === k ? ' on' : ''), onclick: () => { st.filter = k; drawList(); } }, l, k !== 'all' && counts[k] ? ` ${counts[k]}` : '')));
+    notifBox.replaceChildren(...('Notification' in window && Notification.permission === 'default'
+      ? [h('button', { class: 'btn', style: 'width:100%', onclick: async () => { await Notification.requestPermission(); beep(); drawChips(); } }, '🔔 Activer les notifications')]
+      : []));
+  };
+  const drawList = () => {
+    drawChips();
+    const q = st.q.trim().toLowerCase();
+    const rows = st.list.filter(c => (st.filter === 'all' || (st.filter === 'unread' ? c.unread : c.human_mode)) &&
+      (!q || convName(c).toLowerCase().includes(q) || c.wa_id.includes(q.replace(/\D/g, '') || '§')));
+    listBox.replaceChildren(...(rows.length ? rows.map(c => h('div', { class: 'ci' + (c.id === st.openId ? ' on' : '') + (c.unread ? ' unread' : ''), onclick: () => openConv(c.id) },
+      avatar(c.customer_name, c.wa_id),
+      h('div', { class: 'mid' },
+        h('div', { class: 'l1' }, h('span', { class: 'name' }, convName(c)), h('span', { class: 'time' }, shortTime(c.last_message_at))),
+        h('div', { class: 'l2' }, h('span', { class: 'prev' }, preview(c)),
+          c.human_mode ? h('span', { class: 'tag-h' }, 'Humain') : null,
+          c.unread ? h('span', { class: 'badge' }, c.unread) : null),
+        h('div', { class: 'sub' }, (COUNTRY[c.country] || '') + ' · ' + c.number_label))))
+      : [h('p', { class: 'muted', style: 'padding:16px' }, st.list.length ? 'Aucune conversation ne correspond.' : 'Aucune conversation pour le moment.')]));
+  };
+
+  let msgsSig = '', body = null;
+  const drawEmpty = () => { wa.classList.remove('open'); chat.replaceChildren(h('div', { class: 'empty' }, h('div', { style: 'font-size:48px' }, '💬'), h('p', {}, 'Sélectionnez une conversation'))); };
+  async function openConv(id) {
+    st.openId = id; msgsSig = '';
+    const c = st.list.find(x => x.id === id);
+    if (!c) return drawEmpty();
+    wa.classList.add('open');
+    const err = h('p', { class: 'err', style: 'margin:0 12px;min-height:0' });
+    const warn = h('div');
+    body = h('div', { class: 'wa-body' });
+    let stick = true; // la discussion reste collée en bas tant que l'on ne remonte pas dans l'historique
+    body.addEventListener('scroll', () => { stick = body.scrollHeight - body.scrollTop - body.clientHeight < 80; });
     const shelf = h('div');
+    const input = h('textarea', { rows: 1, placeholder: 'Écrire un message (sert aussi de légende pour une photo)' });
+    input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(140, input.scrollHeight) + 'px'; });
     let sending = false;
+    const sendBtn = h('button', { class: 'ib send', title: 'Envoyer', onclick: async () => {
+      const text = input.value.trim(); if (!text) return;
+      try { err.textContent = ''; await api('POST', `/api/admin/conversations/${c.id}/send`, { text }); input.value = ''; input.style.height = ''; await loadMsgs(true); }
+      catch (x) { err.textContent = x.message; }
+    } }, '➤');
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !/Mobi/.test(navigator.userAgent)) { e.preventDefault(); sendBtn.click(); } });
     const file = h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: async () => {
       const f = file.files[0]; file.value = '';
       if (!f || sending) return; sending = true; err.textContent = 'Envoi de la photo…';
@@ -348,50 +525,97 @@ async function convView(main) {
           { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || 'Erreur ' + r.status);
-        open(c);
+        err.textContent = ''; input.value = ''; await loadMsgs(true);
       } catch (x) { err.textContent = 'Photo non envoyée : ' + x.message; } finally { sending = false; }
     } });
-    detail.replaceChildren(
-      h('div', { class: 'row' },
-        h('div', { class: 'grow' }, h('strong', {}, c.customer_name || 'Client'), ' ', h('span', { class: 'muted' }, '+' + c.wa_id + ' · ' + c.number_label)),
-        h('button', { class: 'btn', onclick: async () => { await api('POST', `/api/admin/conversations/${c.id}/human`, { human: !c.human_mode }); c.human_mode = !c.human_mode; convView(main).then(() => {}); } },
-          c.human_mode ? '🤖 Rendre la main à l\'IA' : '🙋 Reprendre (mode humain)')),
-      c.human_mode ? h('p', { class: 'err' }, 'Mode humain : l\'IA ne répond plus à ce client.') : null,
-      box, input, err,
-      h('div', { class: 'row' },
-        h('button', { class: 'btn primary', onclick: async () => {
-          try { await api('POST', `/api/admin/conversations/${c.id}/send`, { text: input.value }); open(c); } catch (x) { err.textContent = x.message; }
-        } }, 'Envoyer'),
-        h('button', { class: 'btn', onclick: () => file.click() }, '📎 Envoyer une image'),
-        h('button', { class: 'btn', onclick: async () => {
-          if (shelf.childElementCount) { shelf.replaceChildren(); return; }
-          try {
-            const photos = await api('GET', `/api/admin/conversations/${c.id}/product-photos`);
-            shelf.replaceChildren(h('p', { class: 'muted' }, photos.length
-              ? 'Cliquez sur une photo pour l\'envoyer au client (légende : le texte ci-dessus, sinon nom et prix).'
-              : 'Aucune photo de produit pour le pays de ce client.'),
-              h('div', { class: 'photos' }, photos.map(p => h('figure', {},
-                h('img', { src: `/api/admin/photos/${p.id}`, alt: p.name, style: 'cursor:pointer', onclick: async () => {
-                  if (sending) return; sending = true; err.textContent = 'Envoi de la photo…';
-                  try {
-                    await api('POST', `/api/admin/conversations/${c.id}/product-photo`,
-                      { photo_id: p.id, caption: input.value.trim() || `${p.name} — ${fmtPrice(p.price)}` });
-                    open(c);
-                  } catch (x) { err.textContent = x.message; } finally { sending = false; }
-                } }),
-                h('div', { class: 'muted', style: 'font-size:12px' }, p.name)))));
-          } catch (x) { err.textContent = x.message; }
-        } }, '🛍️ Photos produits')),
-      file, shelf,
-      h('p', { class: 'muted' }, 'Rappel : WhatsApp n\'autorise les messages libres que dans les 24 h suivant le dernier message du client.'));
-    box.scrollTop = box.scrollHeight;
+    const shelfBtn = h('button', { class: 'ib', title: 'Photos des produits', onclick: async () => {
+      if (shelf.childElementCount) { shelf.replaceChildren(); return; }
+      try {
+        const photos = await api('GET', `/api/admin/conversations/${c.id}/product-photos`);
+        shelf.replaceChildren(h('div', { class: 'shelf' },
+          h('div', { class: 'row' }, h('span', { class: 'muted grow' }, photos.length ? 'Touchez une photo pour l\'envoyer (légende : votre texte, sinon nom et prix).' : 'Aucune photo de produit pour le pays de ce client.'),
+            h('button', { class: 'btn', onclick: () => shelf.replaceChildren() }, 'Fermer')),
+          h('div', { class: 'photos' }, photos.map(p => h('figure', {},
+            h('img', { src: `/api/admin/photos/${p.id}`, alt: p.name, style: 'cursor:pointer', onclick: async () => {
+              if (sending) return; sending = true; err.textContent = 'Envoi de la photo…';
+              try {
+                await api('POST', `/api/admin/conversations/${c.id}/product-photo`, { photo_id: p.id, caption: input.value.trim() || `${p.name} — ${fmtPrice(p.price)}` });
+                err.textContent = ''; input.value = ''; shelf.replaceChildren(); await loadMsgs(true);
+              } catch (x) { err.textContent = x.message; } finally { sending = false; }
+            } }),
+            h('div', { class: 'muted', style: 'font-size:12px' }, p.name))))));
+      } catch (x) { err.textContent = x.message; }
+    } }, '🛍️');
+    const humanBtn = h('button', { class: 'btn' + (c.human_mode ? ' primary' : ''), onclick: async () => {
+      await api('POST', `/api/admin/conversations/${c.id}/human`, { human: !c.human_mode });
+      c.human_mode = !c.human_mode;
+      const cur = st.list.find(x => x.id === c.id); if (cur) cur.human_mode = c.human_mode;
+      drawList(); openConv(c.id);
+    } }, c.human_mode ? '🤖 Rendre à l\'IA' : '🙋 Reprendre la main');
+    chat.replaceChildren(
+      h('div', { class: 'wa-head' },
+        h('button', { class: 'ib back', title: 'Retour', onclick: () => { st.openId = null; drawList(); drawEmpty(); } }, '←'),
+        avatar(c.customer_name, c.wa_id, 40),
+        h('div', { class: 'grow who' }, h('div', { style: 'font-weight:600' }, convName(c)),
+          h('div', { class: 'muted', style: 'font-size:12px' }, '+' + c.wa_id + ' · ' + (COUNTRY[c.country] || '') + ' · ' + c.number_label)),
+        humanBtn),
+      c.human_mode ? h('div', { class: 'banner' }, '🙋 Mode humain : l\'IA ne répond plus à ce client. Répondez ci-dessous.') : null,
+      body, warn, shelf, err,
+      h('div', { class: 'wa-foot' }, file,
+        h('button', { class: 'ib', title: 'Envoyer une image', onclick: () => file.click() }, '📎'),
+        shelfBtn, input, sendBtn));
+
+    async function loadMsgs(forceBottom) {
+      const msgs = await api('GET', `/api/admin/conversations/${c.id}/messages`);
+      const sig = msgs.length + ':' + (msgs[msgs.length - 1]?.id || 0);
+      if (sig === msgsSig || st.openId !== c.id) return;
+      msgsSig = sig;
+      const atBottom = forceBottom || body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+      let lastDay = '';
+      const els = [];
+      for (const m of msgs) {
+        const d = new Date(m.created_at);
+        if (d.toDateString() !== lastDay) { lastDay = d.toDateString(); els.push(h('div', { class: 'day' }, dayLabel(d))); }
+        const src = m.media_id ? `/api/admin/media/${m.media_id}` : m.photo_id ? `/api/admin/photos/${m.photo_id}` : null;
+        const text = src ? stripPhotoTag(m.content).replace(/^\[Photo envoyée par le client\]\s?/, '') : m.content;
+        const img = src ? h('img', { src, alt: 'Photo', onclick: () => window.open(src, '_blank') }) : null;
+        if (img) img.addEventListener('load', () => { if (stick) body.scrollTop = body.scrollHeight; }); // l'image agrandit la bulle
+        if (img) img.addEventListener('error', () => img.replaceWith(h('div', { class: 'muted' }, '📷 Photo (plus disponible)')));
+        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, img, text ? h('div', {}, text) : null,
+          h('div', { class: 'meta' }, (m.role === 'assistant' ? (m.source === 'human' ? 'Conseiller · ' : 'IA · ') : '') +
+            d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))));
+      }
+      body.replaceChildren(...(els.length ? els : [h('p', { class: 'muted', style: 'text-align:center' }, 'Aucun message.')]));
+      const lastClient = [...msgs].reverse().find(m => m.role === 'user');
+      warn.replaceChildren(...(lastClient && Date.now() - new Date(lastClient.created_at) > 24 * 36e5
+        ? [h('div', { class: 'banner' }, '⏰ Le client n\'a pas écrit depuis plus de 24 h : WhatsApp refusera vos messages tant qu\'il ne réécrit pas.')] : []));
+      if (atBottom) { body.scrollTop = body.scrollHeight; stick = true; }
+      const cur = st.list.find(x => x.id === c.id); // la liste est remplacée à chaque rafraîchissement
+      if (!document.hidden && cur?.unread) {
+        cur.unread = 0; updateTotals(); drawList();
+        api('POST', `/api/admin/conversations/${c.id}/read`).catch(() => {});
+      }
+    }
+    c.unread = c.unread || 0;
+    await api('POST', `/api/admin/conversations/${c.id}/read`).catch(() => {});
+    c.unread = 0; updateTotals(); drawList();
+    await loadMsgs(true);
+    chat.loadMsgs = loadMsgs;
+    if (!/Mobi/.test(navigator.userAgent)) input.focus();
+  }
+
+  wa.append(h('div', { class: 'wa-side' }, h('div', { class: 'top' }, h('h2', { style: 'margin:0;font-size:20px' }, 'Discussions'), search, chips, notifBox), listBox), chat);
+  main.replaceChildren(wa);
+  fit();
+  window.onresize = fit;
+  drawList();
+  if (st.openId && st.list.some(c => c.id === st.openId)) await openConv(st.openId); else { st.openId = null; drawEmpty(); }
+  st.onUpdate = () => {
+    if (!wa.isConnected) { st.onUpdate = null; return; }
+    drawList();
+    const c = st.list.find(x => x.id === st.openId);
+    if (c && chat.loadMsgs) chat.loadMsgs(false).catch(() => {});
   };
-  list.replaceChildren(...(convs.length ? convs.map(c => h('div', { class: 'conv', 'data-id': c.id, onclick: () => open(c) },
-    h('div', { class: 'row' }, h('strong', { class: 'grow' }, c.customer_name || '+' + c.wa_id), c.human_mode ? h('span', { class: 'pill human' }, 'Humain') : h('span', { class: 'pill' }, 'IA')),
-    h('div', { class: 'muted last' }, c.last_message || ''),
-    h('div', { class: 'muted', style: 'font-size:12px' }, (COUNTRY[c.country] || '') + ' · ' + c.number_label + ' · ' + fmtDate(c.last_message_at))))
-    : [h('p', { class: 'muted' }, 'Aucune conversation pour le moment.')]));
-  main.replaceChildren(h('div', { class: 'split' }, h('div', { class: 'card', style: 'padding:0;max-height:75vh;overflow-y:auto' }, list), detail));
 }
 
 async function settingsView(main) {
