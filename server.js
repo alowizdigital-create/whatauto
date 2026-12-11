@@ -146,6 +146,23 @@ async function sendWhatsApp(phoneNumberId, to, text) {
   }
 }
 
+// Téléverse une image chez Meta et renvoie son identifiant de média
+async function uploadMedia(phoneNumberId, data, mime) {
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', mime);
+  form.append('file', new Blob([data], { type: mime }), `image.${mime === 'image/png' ? 'png' : 'jpg'}`);
+  const r = await fetch(`${GRAPH}/${phoneNumberId}/media`, { method: 'POST', headers: waAuth(), body: form });
+  if (!r.ok) throw new Error(`WhatsApp média ${r.status}: ${await r.text()}`);
+  return (await r.json()).id;
+}
+
+// Vérifie qu'un envoi est bien une image JPEG ou PNG (et pas seulement son en-tête Content-Type)
+function isImage(buf, mime) {
+  return Buffer.isBuffer(buf) && buf.length > 100 &&
+    ((mime === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8) || (mime === 'image/png' && buf.readUInt32BE(0) === 0x89504e47));
+}
+
 // Téléverse une photo produit chez Meta (une fois par numéro, réutilisée pendant 25 jours)
 async function photoMediaId(photoId, phoneNumberId, fresh = false) {
   if (!fresh) {
@@ -155,13 +172,7 @@ async function photoMediaId(photoId, phoneNumberId, fresh = false) {
     if (c) return c.media_id;
   }
   const { rows: [p] } = await db.query('SELECT mime, data FROM photos WHERE id = $1', [photoId]);
-  const form = new FormData();
-  form.append('messaging_product', 'whatsapp');
-  form.append('type', p.mime);
-  form.append('file', new Blob([p.data], { type: p.mime }), `photo-${photoId}.${p.mime === 'image/png' ? 'png' : 'jpg'}`);
-  const r = await fetch(`${GRAPH}/${phoneNumberId}/media`, { method: 'POST', headers: waAuth(), body: form });
-  if (!r.ok) throw new Error(`WhatsApp média ${r.status}: ${await r.text()}`);
-  const { id } = await r.json();
+  const id = await uploadMedia(phoneNumberId, p.data, p.mime);
   await db.query(
     `INSERT INTO photo_media (photo_id, phone_number_id, media_id) VALUES ($1,$2,$3)
      ON CONFLICT (photo_id, phone_number_id) DO UPDATE SET media_id = EXCLUDED.media_id, uploaded_at = now()`,
@@ -667,9 +678,7 @@ admin.get('/offers/:id(\\d+)/photos', wrap(async (req, res) => {
 admin.post('/offers/:id(\\d+)/photos', express.raw({ type: IMAGE_TYPES, limit: '5mb' }), wrap(async (req, res) => {
   const mime = (req.get('content-type') || '').split(';')[0].trim();
   const buf = req.body;
-  const magicOk = Buffer.isBuffer(buf) && buf.length > 100 &&
-    ((mime === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8) || (mime === 'image/png' && buf.readUInt32BE(0) === 0x89504e47));
-  if (!magicOk) return res.status(400).json({ error: 'Image JPEG ou PNG attendue (5 Mo maximum)' });
+  if (!isImage(buf, mime)) return res.status(400).json({ error: 'Image JPEG ou PNG attendue (5 Mo maximum)' });
   const { rows: [o] } = await db.query(
     'SELECT (SELECT count(*)::int FROM photos WHERE offer_id = $1) AS n FROM offers WHERE id = $1', [req.params.id]);
   if (!o) return res.status(404).json({ error: 'Produit introuvable' });
@@ -727,6 +736,43 @@ admin.post('/conversations/:id(\\d+)/send', wrap(async (req, res) => {
     `SELECT c.*, n.phone_number_id FROM conversations c JOIN numbers n ON n.id = c.number_id WHERE c.id = $1`, [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
   await reply({ phone_number_id: row.phone_number_id }, row, text, 'human');
+  res.json({ ok: true });
+}));
+
+// Images envoyées par le conseiller (mode humain)
+async function convForSend(id) {
+  const { rows: [row] } = await db.query(
+    `SELECT c.*, n.phone_number_id, COALESCE(c.country, n.country) AS sell_country
+     FROM conversations c JOIN numbers n ON n.id = c.number_id WHERE c.id = $1`, [id]);
+  return row;
+}
+admin.post('/conversations/:id(\\d+)/image', express.raw({ type: IMAGE_TYPES, limit: '5mb' }), wrap(async (req, res) => {
+  const mime = (req.get('content-type') || '').split(';')[0].trim();
+  if (!isImage(req.body, mime)) return res.status(400).json({ error: 'Image JPEG ou PNG attendue (5 Mo maximum)' });
+  const row = await convForSend(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
+  const caption = String(req.query.caption || '').trim().slice(0, 1000);
+  const id = await uploadMedia(row.phone_number_id, req.body, mime);
+  await postMessage(row.phone_number_id, { to: row.wa_id, type: 'image', image: { id, ...(caption ? { caption } : {}) } });
+  await saveMessage(row.id, 'assistant', `[Photo envoyée]${caption ? ' ' + caption : ''}`, 'human');
+  res.json({ ok: true });
+}));
+admin.get('/conversations/:id(\\d+)/product-photos', wrap(async (req, res) => {
+  const row = await convForSend(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
+  res.json((await db.query(
+    `SELECT p.id, o.id AS offer_id, o.name, o.price FROM photos p JOIN offers o ON o.id = p.offer_id
+     WHERE o.active AND o.country = $1 ORDER BY o.name, p.id`, [row.sell_country])).rows);
+}));
+admin.post('/conversations/:id(\\d+)/product-photo', wrap(async (req, res) => {
+  const row = await convForSend(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
+  const { rows: [p] } = await db.query(
+    'SELECT p.id, o.name FROM photos p JOIN offers o ON o.id = p.offer_id WHERE p.id = $1', [req.body.photo_id]);
+  if (!p) return res.status(404).json({ error: 'Photo introuvable' });
+  const caption = String(req.body.caption || '').trim().slice(0, 1000);
+  await sendPhoto(row.phone_number_id, row.wa_id, p.id, caption);
+  await saveMessage(row.id, 'assistant', `[Photo envoyée : ${p.name}]${caption ? ' ' + caption : ''}`, 'human');
   res.json({ ok: true });
 }));
 

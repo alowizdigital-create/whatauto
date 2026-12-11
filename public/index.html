@@ -335,8 +335,22 @@ async function convView(main) {
     const msgs = await api('GET', `/api/admin/conversations/${c.id}/messages`);
     const box = h('div', { class: 'msgs' }, msgs.map(m => h('div', { class: 'msg ' + m.role }, m.content,
       h('small', {}, fmtDate(m.created_at) + (m.role === 'assistant' ? (m.source === 'human' ? ' · conseiller' : ' · IA') : '')))));
-    const input = h('textarea', { placeholder: 'Répondre en tant que conseiller…', style: 'min-height:60px' });
+    const input = h('textarea', { placeholder: 'Répondre en tant que conseiller… (sert aussi de légende pour une photo)', style: 'min-height:60px' });
     const err = h('p', { class: 'err' });
+    const shelf = h('div');
+    let sending = false;
+    const file = h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: async () => {
+      const f = file.files[0]; file.value = '';
+      if (!f || sending) return; sending = true; err.textContent = 'Envoi de la photo…';
+      try {
+        const blob = await toJpeg(f);
+        const r = await tracked(`/api/admin/conversations/${c.id}/image?caption=${encodeURIComponent(input.value.trim())}`,
+          { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Erreur ' + r.status);
+        open(c);
+      } catch (x) { err.textContent = 'Photo non envoyée : ' + x.message; } finally { sending = false; }
+    } });
     detail.replaceChildren(
       h('div', { class: 'row' },
         h('div', { class: 'grow' }, h('strong', {}, c.customer_name || 'Client'), ' ', h('span', { class: 'muted' }, '+' + c.wa_id + ' · ' + c.number_label)),
@@ -344,9 +358,31 @@ async function convView(main) {
           c.human_mode ? '🤖 Rendre la main à l\'IA' : '🙋 Reprendre (mode humain)')),
       c.human_mode ? h('p', { class: 'err' }, 'Mode humain : l\'IA ne répond plus à ce client.') : null,
       box, input, err,
-      h('button', { class: 'btn primary', onclick: async () => {
-        try { await api('POST', `/api/admin/conversations/${c.id}/send`, { text: input.value }); open(c); } catch (x) { err.textContent = x.message; }
-      } }, 'Envoyer'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: async () => {
+          try { await api('POST', `/api/admin/conversations/${c.id}/send`, { text: input.value }); open(c); } catch (x) { err.textContent = x.message; }
+        } }, 'Envoyer'),
+        h('button', { class: 'btn', onclick: () => file.click() }, '📎 Envoyer une image'),
+        h('button', { class: 'btn', onclick: async () => {
+          if (shelf.childElementCount) { shelf.replaceChildren(); return; }
+          try {
+            const photos = await api('GET', `/api/admin/conversations/${c.id}/product-photos`);
+            shelf.replaceChildren(h('p', { class: 'muted' }, photos.length
+              ? 'Cliquez sur une photo pour l\'envoyer au client (légende : le texte ci-dessus, sinon nom et prix).'
+              : 'Aucune photo de produit pour le pays de ce client.'),
+              h('div', { class: 'photos' }, photos.map(p => h('figure', {},
+                h('img', { src: `/api/admin/photos/${p.id}`, alt: p.name, style: 'cursor:pointer', onclick: async () => {
+                  if (sending) return; sending = true; err.textContent = 'Envoi de la photo…';
+                  try {
+                    await api('POST', `/api/admin/conversations/${c.id}/product-photo`,
+                      { photo_id: p.id, caption: input.value.trim() || `${p.name} — ${fmtPrice(p.price)}` });
+                    open(c);
+                  } catch (x) { err.textContent = x.message; } finally { sending = false; }
+                } }),
+                h('div', { class: 'muted', style: 'font-size:12px' }, p.name)))));
+          } catch (x) { err.textContent = x.message; }
+        } }, '🛍️ Photos produits')),
+      file, shelf,
       h('p', { class: 'muted' }, 'Rappel : WhatsApp n\'autorise les messages libres que dans les 24 h suivant le dernier message du client.'));
     box.scrollTop = box.scrollHeight;
   };
