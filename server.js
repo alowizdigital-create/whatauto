@@ -34,6 +34,8 @@ const SETTING_DEFAULTS = {
   payment: 'Paiement uniquement à la livraison (en espèces), au Cameroun comme en Centrafrique.',
   delivery: 'Livraison gratuite au Cameroun et en Centrafrique. Le délai dépend du produit : utilise le délai indiqué dans le catalogue.',
   rules: '',
+  location_CM: '',
+  location_CF: '',
   alert_template: '',
 };
 
@@ -327,6 +329,8 @@ RÈGLES
 - Ne propose jamais un produit ÉPUISÉ ; propose une alternative du catalogue si possible.
 - Paiement : ${s.payment}
 - Livraison : ${s.delivery}
+- Localisation de la boutique en ${COUNTRY_NAMES[country]} (si le client demande où vous êtes, une adresse, un point de retrait ou s'il peut passer) : ${s['location_' + country] ? s['location_' + country] : 'non renseignée : ne donne aucune adresse, rappelle que la livraison est gratuite et se fait chez le client, et si le client insiste pour venir sur place, appelle request_human.'}
+  Ne donne jamais la localisation d'un autre pays que celui du client.
 - Pour une commande, il suffit de : produit(s) et quantité, numéro à appeler, et quartier ou point de repère. Ne demande rien d'autre (pas de nom, pas d'adresse complète). Pour le numéro, demande s'il faut appeler ce numéro WhatsApp ou un autre. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
 - Si le client demande le catalogue, des photos ou à voir un produit : appelle send_product_photos avec les réf. des produits concernés (en vente, en stock, avec photos), puis demande-lui brièvement lequel l'intéresse. Pour un produit sans photo, décris-le simplement.
 - Si le client envoie une photo : compare-la au catalogue. Si un produit correspond clairement, propose-le (et envoie sa photo) ; sinon dis honnêtement que tu ne l'as pas et propose ce qui s'en rapproche le plus. En cas de doute, appelle request_human.
