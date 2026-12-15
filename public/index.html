@@ -86,6 +86,7 @@
   .wa-body { flex:1; overflow-y:auto; padding:16px 6%; display:flex; flex-direction:column; gap:4px; }
   .b { max-width:65%; padding:6px 9px 4px; border-radius:8px; background:var(--card); box-shadow:0 1px 1px rgba(0,0,0,.08); white-space:pre-wrap; word-wrap:break-word; align-self:flex-start; }
   .b.me { align-self:flex-end; background:var(--bubble); }
+  .b a { color:#027eb5; text-decoration:underline; word-break:break-all; }
   .b img { display:block; max-width:min(300px, 100%); max-height:320px; border-radius:6px; margin:0 -3px 4px; cursor:zoom-in; }
   .b .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
   .day { align-self:center; font-size:12px; background:var(--card); color:var(--muted); padding:3px 10px; border-radius:8px; margin:8px 0; box-shadow:0 1px 1px rgba(0,0,0,.06); }
@@ -159,6 +160,15 @@ const SETTINGS = [
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
 const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
+
+// Liens cliquables dans les bulles (texte inséré en nœuds texte : pas d'injection HTML)
+function linkify(text) {
+  return String(text).split(/(https?:\/\/[^\s<>"]+)/g).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const m = part.match(/^(.*?)([.,;:!?)\]]*)$/);
+    return [h('a', { href: m[1], target: '_blank', rel: 'noopener noreferrer' }, m[1]), m[2]];
+  }).flat();
+}
 
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -645,7 +655,7 @@ async function convView(main) {
         const img = src ? h('img', { src, alt: 'Photo', onclick: () => window.open(src, '_blank') }) : null;
         if (img) img.addEventListener('load', () => { if (stick) body.scrollTop = body.scrollHeight; }); // l'image agrandit la bulle
         if (img) img.addEventListener('error', () => img.replaceWith(h('div', { class: 'muted' }, '📷 Photo (plus disponible)')));
-        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, img, text ? h('div', {}, text) : null,
+        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, img, text ? h('div', {}, ...linkify(text)) : null,
           h('div', { class: 'meta' }, (m.role === 'assistant' ? (m.source === 'human' ? 'Conseiller · ' : 'IA · ') : '') +
             d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))));
       }

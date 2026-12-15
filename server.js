@@ -170,7 +170,9 @@ async function postMessage(phoneNumberId, payload) {
 
 async function sendWhatsApp(phoneNumberId, to, text) {
   for (let i = 0; i < text.length; i += 4000) {
-    await postMessage(phoneNumberId, { to, type: 'text', text: { body: text.slice(i, i + 4000) } });
+    const body = text.slice(i, i + 4000);
+    // Aperçu activé quand le message contient un lien (carte « Rejoindre le groupe » cliquable)
+    await postMessage(phoneNumberId, { to, type: 'text', text: { body, preview_url: /https?:\/\//.test(body) } });
   }
 }
 
