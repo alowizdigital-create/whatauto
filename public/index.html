@@ -123,6 +123,7 @@ const SCHEMAS = {
       { k: 'min_price', l: 'Dernier prix (minimum en négociation)', t: 'number', ph: 'vide = prix ferme, pas de rabais' },
       { k: 'stock', l: 'Stock', t: 'number' },
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
+      { k: 'group_link', l: 'Groupe WhatsApp de ce type de produit (facultatif)', t: 'text', ph: 'https://chat.whatsapp.com/… (vide = groupe général du pays)' },
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
     ], cols: ['country', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'photos', 'active'] },
@@ -151,8 +152,8 @@ const SETTINGS = [
   ['delivery', 'Politique de livraison', 'textarea'],
   ['rules', 'Règles supplémentaires (garantie, retours, horaires, FAQ…)', 'textarea'],
   ['location_CM', 'Localisation au Cameroun (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
-  ['group_CM', 'Lien du groupe / de la chaîne WhatsApp – clients du Cameroun (vide = jamais proposé)', 'text'],
-  ['group_CF', 'Lien du groupe / de la chaîne WhatsApp – clients de Centrafrique (vide = jamais proposé)', 'text'],
+  ['group_CM', 'Groupe / chaîne WhatsApp GÉNÉRAL – Cameroun (pour les produits sans groupe propre ; vide = aucun)', 'text'],
+  ['group_CF', 'Groupe / chaîne WhatsApp GÉNÉRAL – Centrafrique (pour les produits sans groupe propre ; vide = aucun)', 'text'],
   ['location_CF', 'Localisation en Centrafrique (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];

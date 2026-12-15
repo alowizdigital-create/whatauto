@@ -101,6 +101,8 @@ async function initDb() {
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id bigint REFERENCES media(id) ON DELETE SET NULL;
     -- Passage de main : pourquoi et à partir de quel message (pour reprendre et apprendre de la réponse du conseiller)
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_reason text;
+    -- Groupe / chaîne WhatsApp propre à un type de produit (perruques, montres…) ; vide = groupe général du pays
+    ALTER TABLE offers ADD COLUMN IF NOT EXISTS group_link text NOT NULL DEFAULT '';
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_msg_id bigint;
     -- Connaissances : fiches question/réponse proposées après une intervention humaine, utilisées une fois validées
     CREATE TABLE IF NOT EXISTS knowledge (
@@ -371,6 +373,7 @@ function buildSystem(country, offers, s, served = [country], know = []) {
     ? offers.map(o => `- [réf ${o.id}] ${o.name} — ${fcfa(o.price)}` +
         `${o.price != null && o.min_price != null && o.min_price < o.price ? ` (prix plancher CONFIDENTIEL : ${fcfa(o.min_price)})` : ' (prix ferme, pas de rabais)'} — ${o.stock > 0 ? `en stock (${o.stock})` : 'ÉPUISÉ'}` +
         ` — livraison : ${o.delivery_delay || 'délai à confirmer'} — ${o.photos ? `${o.photos} photo(s)` : 'pas de photo'}` +
+        `${o.group_link ? ` — groupe : ${o.group_link}` : ''}` +
         `${o.description ? `\n  ${o.description}` : ''}`).join('\n')
     : '(aucun produit en vente actuellement)';
   return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Pays de livraison du client : ${COUNTRY_NAMES[country]}.${served.length > 1 ? ` La boutique vend aussi en ${served.filter(c => c !== country).map(c => COUNTRY_NAMES[c]).join(', ')} : si le client dit qu'il est ou veut être livré là-bas, appelle set_delivery_country avant de parler produits ou prix (les catalogues, prix et stocks sont différents selon le pays).` : ''}
@@ -382,7 +385,7 @@ RÈGLES
 - Ne propose jamais un produit ÉPUISÉ ; propose une alternative du catalogue si possible.
 - Paiement : ${s.payment}
 - Livraison : ${s.delivery}
-${s['group_' + country] ? `- Communauté WhatsApp de la boutique (${s['group_' + country]}) : ne la propose JAMAIS en début de conversation ni pendant une vente ou une négociation. Propose-la seulement (1) juste après une commande enregistrée, ou (2) si le client dit qu'il n'achète pas maintenant / veut réfléchir, pour qu'il reste informé des nouveautés et promos, ou (3) s'il demande comment suivre vos nouveautés. Une seule fois par conversation : si le lien figure déjà dans l'historique, ne le redonne pas sauf si le client le demande.
+${s['group_' + country] || offers.some(o => o.group_link) ? `- Groupes WhatsApp de la boutique : chaque produit peut avoir son groupe (« groupe : … » dans le catalogue) ; propose le groupe du produit qui intéresse le client, sinon ${s['group_' + country] ? `le groupe général (${s['group_' + country]})` : 'rien'}. Ne propose JAMAIS de groupe en début de conversation ni pendant une vente ou une négociation. Propose-la seulement (1) juste après une commande enregistrée, ou (2) si le client dit qu'il n'achète pas maintenant / veut réfléchir, pour qu'il reste informé des nouveautés et promos, ou (3) s'il demande comment suivre vos nouveautés. Un seul lien de groupe (deux au maximum si la commande mélange deux types de produits), une seule fois par conversation : si le lien figure déjà dans l'historique, ne le redonne pas sauf si le client le demande.
 ` : ''}- Localisation de la boutique en ${COUNTRY_NAMES[country]} (si le client demande où vous êtes, une adresse, un point de retrait ou s'il peut passer) : ${s['location_' + country] ? s['location_' + country] : 'non renseignée : ne donne aucune adresse, rappelle que la livraison est gratuite et se fait chez le client, et si le client insiste pour venir sur place, appelle request_human.'}
   Ne donne jamais la localisation d'un autre pays que celui du client.
 - Pour une commande, il suffit de : produit(s) et quantité, numéro à appeler, et quartier ou point de repère. Ne demande rien d'autre (pas de nom, pas d'adresse complète). Pour le numéro, demande s'il faut appeler ce numéro WhatsApp ou un autre. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
@@ -415,7 +418,7 @@ async function runTool(use, num, conv) {
     // Contrôle côté serveur : produit du catalogue du pays, prix jamais sous le plancher ni au-dessus du prix normal
     const lines = Array.isArray(i.lines) ? i.lines : [];
     if (!lines.length) return 'ERREUR : aucun article. Commande NON enregistrée.';
-    const { rows: offs } = await db.query('SELECT id, name, price, min_price FROM offers WHERE id = ANY($1) AND country = $2 AND active',
+    const { rows: offs } = await db.query('SELECT id, name, price, min_price, group_link FROM offers WHERE id = ANY($1) AND country = $2 AND active',
       [lines.map(l => Number(l.product_ref)).filter(Number.isInteger), num.country]);
     const parts = [];
     let total = 0;
@@ -443,9 +446,11 @@ async function runTool(use, num, conv) {
       `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
       `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
       `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`);
-    const group = (await getSettings())['group_' + num.country];
+    // Groupe du type de produit commandé (au plus 2), sinon groupe général du pays
+    const ordered = [...new Set(lines.map(l => offs.find(x => x.id === Number(l.product_ref))?.group_link).filter(Boolean))].slice(0, 2);
+    const groups = ordered.length ? ordered : [(await getSettings())['group_' + num.country]].filter(Boolean);
     return `Commande #${o.id} enregistrée. Total à payer à la livraison : ${fcfa(total)}.` +
-      (group ? ` Dans ton message de confirmation, après le récapitulatif, invite chaleureusement le client à rejoindre la communauté de la boutique pour les nouveautés et promotions, en donnant ce lien tel quel : ${group}` : '');
+      (groups.length ? ` Dans ton message de confirmation, après le récapitulatif, invite chaleureusement le client à rejoindre ${groups.length > 1 ? 'ces groupes de la boutique (un par type de produit)' : 'le groupe de la boutique'} pour les nouveautés et promotions, en donnant ${groups.length > 1 ? 'ces liens' : 'ce lien'} tel quel : ${groups.join(' et ')}` : '');
   }
   if (use.name === 'send_product_photos') {
     const refs = (Array.isArray(i.product_refs) ? i.product_refs : []).map(Number).filter(Number.isInteger);
@@ -708,7 +713,7 @@ admin.get('/me', (_req, res) => res.json({ ok: true, ai: !!anthropic, model: MOD
 
 // CRUD générique (colonnes autorisées uniquement)
 const RESOURCES = {
-  offers: ['country', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'active'],
+  offers: ['country', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'active'],
   numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
   contacts: ['country', 'name', 'whatsapp', 'telegram_chat_id', 'active'],
 };
@@ -731,6 +736,11 @@ function checkPrices(res, body) {
     body.countries = list;
   }
   if (res !== 'offers') return;
+  if (body.group_link !== undefined) {
+    body.group_link = String(body.group_link || '').trim();
+    if (body.group_link && !/^https:\/\/(chat\.whatsapp\.com|(www\.)?whatsapp\.com\/channel)\/\S+$/.test(body.group_link))
+      throw new Error('Lien du groupe invalide : il doit commencer par https://chat.whatsapp.com/ ou https://whatsapp.com/channel/');
+  }
   const p = body.price === '' ? null : body.price, m = body.min_price === '' ? null : body.min_price;
   if (m != null && p != null && Number(m) > Number(p)) throw new Error('Le prix plancher doit être inférieur ou égal au prix normal');
 }
