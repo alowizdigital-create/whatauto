@@ -150,7 +150,7 @@ const SETTINGS = [
   ['tone', 'Ton et style des réponses', 'textarea'],
   ['payment', 'Politique de paiement', 'textarea'],
   ['delivery', 'Politique de livraison', 'textarea'],
-  ['rules', 'Règles supplémentaires (garantie, retours, horaires, FAQ…)', 'textarea'],
+  ['rules', 'Règles et interdictions (une par ligne : « Toujours… », « Ne jamais… », garantie, retours, horaires…)', 'textarea', "Exemples :\n- Ne jamais promettre une livraison le jour même.\n- Ne jamais parler des concurrents.\n- Toujours vouvoyer le client.\n- Ne jamais accepter de paiement Mobile Money : uniquement en espèces à la livraison.\n- Si le client demande un produit qui n'est pas au catalogue, ne rien promettre : passer la main."],
   ['location_CM', 'Localisation au Cameroun (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
   ['group_CM', 'Groupe / chaîne WhatsApp GÉNÉRAL – Cameroun (pour les produits sans groupe propre ; vide = aucun)', 'text'],
   ['group_CF', 'Groupe / chaîne WhatsApp GÉNÉRAL – Centrafrique (pour les produits sans groupe propre ; vide = aucun)', 'text'],
@@ -691,7 +691,7 @@ async function settingsView(main) {
   } },
     h('h2', {}, 'Réglages de l\'IA'),
     h('p', { class: 'muted' }, 'Ces textes sont transmis à Claude avec le catalogue du pays du client.'),
-    SETTINGS.map(([k, l, t]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
+    SETTINGS.map(([k, l, t, ph]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, placeholder: ph || '', style: k === 'rules' ? 'min-height:160px' : null, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
     err, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'));
   main.replaceChildren(form);
 }
