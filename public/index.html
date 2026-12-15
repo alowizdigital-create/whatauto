@@ -77,7 +77,9 @@
   .ci.unread .prev { color:var(--text); font-weight:500; }
   .ci .sub { font-size:11px; color:var(--muted); }
   .badge { background:var(--accent); color:#fff; border-radius:99px; min-width:20px; height:20px; padding:0 6px; font-size:12px; font-weight:700; display:inline-grid; place-items:center; }
-  .navbadge { margin-left:6px; }
+  .navbadge { margin-left:6px; } .badge.warn { background:#e6a100; }
+  .kcard { border:1px solid var(--line); border-radius:10px; padding:12px; margin:10px 0; }
+  .kcard.pending { border-color:#e6a100; background:rgba(230,161,0,.06); }
   .tag-h { font-size:11px; color:var(--danger); border:1px solid var(--danger); border-radius:99px; padding:0 6px; white-space:nowrap; }
   .wa-chat { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--chatbg); }
   .wa-head { display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--card); border-bottom:1px solid var(--line); }
@@ -152,7 +154,7 @@ const SETTINGS = [
   ['location_CF', 'Localisation en Centrafrique (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
-const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['numbers', 'Numéros'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
+const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
 
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -231,9 +233,11 @@ async function start() {
     convState.onUpdate = null; window.onresize = null;
     main.classList.toggle('full', tab === 'conversations');
     nav.replaceChildren(...TABS.map(([k, l]) => h('button', { class: k === tab ? 'on' : '', onclick: () => render(k) }, l,
-      k === 'conversations' ? h('span', { class: 'badge navbadge', id: 'nav-unread', style: 'display:none' }) : null)));
+      k === 'conversations' ? h('span', { class: 'badge navbadge', id: 'nav-unread', style: 'display:none' }) : null,
+      k === 'knowledge' ? h('span', { class: 'badge navbadge warn', id: 'nav-know', style: 'display:none' }) : null)));
+    showPending();
     updateTotals();
-    const view = { orders: ordersView, conversations: convView, settings: settingsView }[tab] || (m => crudView(tab, m));
+    const view = { orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
     view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
   };
   root.replaceChildren(
@@ -448,7 +452,16 @@ function onConvs(list) {
   updateTotals();
   convState.onUpdate?.();
 }
+let pendingKnow = 0, pollCount = 0;
+function showPending() {
+  const b = document.getElementById('nav-know');
+  if (b) { b.textContent = pendingKnow; b.style.display = pendingKnow ? '' : 'none'; }
+}
+async function refreshPending() {
+  try { const r = await fetch('/api/admin/knowledge/pending'); if (r.ok) { pendingKnow = (await r.json()).pending; showPending(); } } catch {}
+}
 async function poll() {
+  if (pollCount++ % 3 === 0) refreshPending(); // fiches à valider : toutes les 15 s
   // Sans barre de chargement : la liste est rafraîchie en arrière-plan toutes les 5 s
   try {
     const r = await fetch('/api/admin/conversations');
@@ -458,6 +471,52 @@ async function poll() {
 }
 function startPolling() { stopPolling(); poll(); pollTimer = setInterval(poll, 5000); }
 function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
+
+// ---------- Connaissances : fiches apprises des réponses du conseiller ----------
+const KCOUNTRY = { ALL: 'Tous les pays', CM: 'Cameroun', CF: 'Centrafrique' };
+async function knowledgeView(main) {
+  const rows = await api('GET', '/api/admin/knowledge');
+  const pending = rows.filter(k => k.status === 'pending'), ok = rows.filter(k => k.status === 'approved');
+  pendingKnow = pending.length; showPending();
+  const reload = () => knowledgeView(main);
+  const card = (k, editing) => {
+    const err = h('p', { class: 'err' });
+    if (!editing) return h('div', { class: 'kcard' },
+      h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Q : ' + k.question), h('span', { class: 'pill' }, KCOUNTRY[k.country])),
+      h('div', { style: 'white-space:pre-wrap;margin:6px 0' }, 'R : ' + k.answer),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: e => e.target.closest('.kcard').replaceWith(card(k, true)) }, '✏️ Modifier'),
+        h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer cette fiche ? L\'IA ne l\'utilisera plus.')) { await api('DELETE', '/api/admin/knowledge/' + k.id); reload(); } } }, '🗑️ Supprimer')));
+    const q = h('textarea', { value: k.question || '', style: 'min-height:50px' });
+    const a = h('textarea', { value: k.answer || '' });
+    const c = h('select', {}, Object.entries(KCOUNTRY).map(([v, l]) => h('option', { value: v, selected: v === (k.country || 'ALL') }, l)));
+    const save = async status => {
+      try {
+        const body = { question: q.value, answer: a.value, country: c.value, status };
+        if (k.id) await api('PUT', '/api/admin/knowledge/' + k.id, body); else await api('POST', '/api/admin/knowledge', body);
+        reload();
+      } catch (x) { err.textContent = x.message; }
+    };
+    return h('div', { class: 'kcard' + (k.status === 'pending' ? ' pending' : '') },
+      k.status === 'pending' ? h('div', { class: 'muted', style: 'font-size:13px' },
+        '💡 Proposée après votre réponse' + (k.customer_name || k.wa_id ? ` à ${k.customer_name || '+' + k.wa_id}` : '') + ' · ' + fmtDate(k.created_at) + ' — vérifiez, corrigez si besoin, puis validez.') : null,
+      h('label', {}, 'Question du client'), q, h('label', {}, 'Réponse de la boutique'), a,
+      h('label', {}, 'Pays concerné'), c, err,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: () => save('approved') }, '✅ Valider'),
+        k.status === 'pending'
+          ? h('button', { class: 'btn danger', onclick: async () => { await api('DELETE', '/api/admin/knowledge/' + k.id); reload(); } }, '🗑️ Rejeter')
+          : h('button', { class: 'btn', onclick: reload }, 'Annuler')));
+  };
+  main.replaceChildren(
+    h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Connaissances de l\'IA'),
+      h('p', { class: 'muted' }, 'Quand vous rendez la main à l\'IA après avoir répondu à un client, elle propose ici des fiches question/réponse tirées de VOS réponses. Une fois validées, elle les utilise pour tous les clients qui posent une question semblable. Rien n\'est utilisé sans votre validation.'),
+      h('button', { class: 'btn', onclick: e => { e.target.replaceWith(card({ status: 'approved', country: 'ALL' }, true)); } }, '+ Ajouter une fiche')),
+    h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, `À valider (${pending.length})`),
+      pending.length ? pending.map(k => card(k, true)) : h('p', { class: 'muted' }, 'Aucune fiche en attente.')),
+    h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, `Validées — utilisées par l'IA (${ok.length})`),
+      ok.length ? ok.map(k => card(k, false)) : h('p', { class: 'muted' }, 'Aucune fiche validée pour le moment.')));
+}
 
 async function convView(main) {
   const st = convState;
@@ -549,6 +608,7 @@ async function convView(main) {
     const humanBtn = h('button', { class: 'btn' + (c.human_mode ? ' primary' : ''), onclick: async () => {
       await api('POST', `/api/admin/conversations/${c.id}/human`, { human: !c.human_mode });
       c.human_mode = !c.human_mode;
+      if (!c.human_mode) setTimeout(refreshPending, 8000); // fiches éventuellement proposées après votre réponse
       const cur = st.list.find(x => x.id === c.id); if (cur) cur.human_mode = c.human_mode;
       drawList(); openConv(c.id);
     } }, c.human_mode ? '🤖 Rendre à l\'IA' : '🙋 Reprendre la main');
