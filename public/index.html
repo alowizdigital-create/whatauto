@@ -118,6 +118,7 @@ const SCHEMAS = {
   offers: { title: 'Produits en vente', hint: "L'IA lit cette liste en direct : ce qui est « en vente » et en stock est proposé aux clients du pays concerné.",
     fields: [
       { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'category', l: 'Catégorie (catalogue)', t: 'text', ph: 'ex : Perruques et mèches, Montres et bijoux' },
       { k: 'name', l: 'Nom du produit', t: 'text' },
       { k: 'price', l: 'Prix (FCFA)', t: 'number' },
       { k: 'min_price', l: 'Dernier prix (minimum en négociation)', t: 'number', ph: 'vide = prix ferme, pas de rabais' },
@@ -126,7 +127,7 @@ const SCHEMAS = {
       { k: 'group_link', l: 'Groupe WhatsApp de ce type de produit (facultatif)', t: 'text', ph: 'https://chat.whatsapp.com/… (vide = groupe général du pays)' },
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
-    ], cols: ['country', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'photos', 'active'] },
+    ], cols: ['country', 'category', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'photos', 'active'] },
   numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API. Un numéro peut vendre dans les deux pays : le client reçoit le catalogue de son pays d'après son indicatif (+237 Cameroun, +236 Centrafrique), et l'IA change de catalogue s'il dit être livré dans l'autre pays.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },

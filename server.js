@@ -103,6 +103,7 @@ async function initDb() {
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_reason text;
     -- Groupe / chaîne WhatsApp propre à un type de produit (perruques, montres…) ; vide = groupe général du pays
     ALTER TABLE offers ADD COLUMN IF NOT EXISTS group_link text NOT NULL DEFAULT '';
+    ALTER TABLE offers ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '';
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_msg_id bigint;
     -- Connaissances : fiches question/réponse proposées après une intervention humaine, utilisées une fois validées
     CREATE TABLE IF NOT EXISTS knowledge (
@@ -369,13 +370,16 @@ const TOOLS = [
 ];
 
 function buildSystem(country, offers, s, served = [country], know = []) {
-  const catalog = offers.length
-    ? offers.map(o => `- [réf ${o.id}] ${o.name} — ${fcfa(o.price)}` +
+  const cats = [...new Set(offers.map(o => o.category || 'Autres'))];
+  const multi = cats.length > 1;
+  const line = o => `- [réf ${o.id}] ${o.name} — ${fcfa(o.price)}` +
         `${o.price != null && o.min_price != null && o.min_price < o.price ? ` (prix plancher CONFIDENTIEL : ${fcfa(o.min_price)})` : ' (prix ferme, pas de rabais)'} — ${o.stock > 0 ? `en stock (${o.stock})` : 'ÉPUISÉ'}` +
         ` — livraison : ${o.delivery_delay || 'délai à confirmer'} — ${o.photos ? `${o.photos} photo(s)` : 'pas de photo'}` +
         `${o.group_link ? ` — groupe : ${o.group_link}` : ''}` +
-        `${o.description ? `\n  ${o.description}` : ''}`).join('\n')
-    : '(aucun produit en vente actuellement)';
+        `${o.description ? `\n  ${o.description}` : ''}`;
+  const catalog = !offers.length ? '(aucun produit en vente actuellement)'
+    : !multi ? offers.map(line).join('\n')
+    : cats.map(c => `CATÉGORIE « ${c} »\n` + offers.filter(o => (o.category || 'Autres') === c).map(line).join('\n')).join('\n\n');
   return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Pays de livraison du client : ${COUNTRY_NAMES[country]}.${served.length > 1 ? ` La boutique vend aussi en ${served.filter(c => c !== country).map(c => COUNTRY_NAMES[c]).join(', ')} : si le client dit qu'il est ou veut être livré là-bas, appelle set_delivery_country avant de parler produits ou prix (les catalogues, prix et stocks sont différents selon le pays).` : ''}
 Réponds dans la langue du client (français par défaut, anglais s'il écrit en anglais).
 Ton : ${s.tone}
@@ -389,7 +393,8 @@ ${s['group_' + country] || offers.some(o => o.group_link) ? `- Groupes WhatsApp 
 ` : ''}- Localisation de la boutique en ${COUNTRY_NAMES[country]} (si le client demande où vous êtes, une adresse, un point de retrait ou s'il peut passer) : ${s['location_' + country] ? s['location_' + country] : 'non renseignée : ne donne aucune adresse, rappelle que la livraison est gratuite et se fait chez le client, et si le client insiste pour venir sur place, appelle request_human.'}
   Ne donne jamais la localisation d'un autre pays que celui du client.
 - Pour une commande, il suffit de : produit(s) et quantité, numéro à appeler, et quartier ou point de repère. Ne demande rien d'autre (pas de nom, pas d'adresse complète). Pour le numéro, demande s'il faut appeler ce numéro WhatsApp ou un autre. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
-- Si le client demande le catalogue, des photos ou à voir un produit : appelle send_product_photos avec les réf. des produits concernés (en vente, en stock, avec photos), puis demande-lui brièvement lequel l'intéresse. Pour un produit sans photo, décris-le simplement.
+${multi ? `- Le catalogue est classé en catégories (${cats.join(', ')}). Ne montre JAMAIS tout le catalogue d'un coup : si le client demande le catalogue sans préciser, demande-lui d'abord quelle catégorie l'intéresse (cite les catégories), puis ne présente que les produits de CETTE catégorie. S'il nomme déjà un type de produit (ex : perruques, montres), va directement à la catégorie correspondante. Ne parle d'une autre catégorie que s'il la demande.
+` : ''}- Si le client demande le catalogue, des photos ou à voir un produit : appelle send_product_photos avec les réf. des produits concernés (en vente, en stock, avec photos${multi ? ', de la seule catégorie qui l\'intéresse' : ''}), puis demande-lui brièvement lequel l'intéresse. Pour un produit sans photo, décris-le simplement.
 - Si le client envoie une photo : compare-la au catalogue. Si un produit correspond clairement, propose-le (et envoie sa photo) ; sinon dis honnêtement que tu ne l'as pas et propose ce qui s'en rapproche le plus. En cas de doute, appelle request_human.
 - Si le client demande un humain, est mécontent, ou pose une question hors catalogue que tu ne peux pas trancher : appelle request_human et dis-lui qu'un conseiller va lui répondre.
 - Produit d'abord : si le client n'a pas encore dit quel produit l'intéresse (son premier message vient souvent d'une publicité et le nomme déjà), demande-lui d'abord lequel il cherche ; ne déroule pas tout le catalogue d'office. Une fois le produit connu, reste concentré dessus jusqu'à la commande : réponds à ses questions sur CE produit et ne propose pas d'autres articles de toi-même. Tu ne présentes d'autres produits que si le client le demande (catalogue, autre article), si le produit est épuisé (propose alors le plus proche), ou après sa commande s'il veut autre chose.
@@ -537,7 +542,7 @@ async function askClaude(num, conv, image) {
   const loadSystem = async () => {
     const { rows: offers } = await db.query(
       `SELECT o.*, (SELECT count(*)::int FROM photos p WHERE p.offer_id = o.id) AS photos
-       FROM offers o WHERE o.active AND o.country = $1 ORDER BY o.name`, [num.country]);
+       FROM offers o WHERE o.active AND o.country = $1 ORDER BY o.category, o.name`, [num.country]);
     return [{ type: 'text', text: buildSystem(num.country, offers, s, served, know), cache_control: { type: 'ephemeral' } }];
   };
   let system = await loadSystem();
@@ -714,7 +719,7 @@ admin.get('/me', (_req, res) => res.json({ ok: true, ai: !!anthropic, model: MOD
 
 // CRUD générique (colonnes autorisées uniquement)
 const RESOURCES = {
-  offers: ['country', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'active'],
+  offers: ['country', 'category', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'active'],
   numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
   contacts: ['country', 'name', 'whatsapp', 'telegram_chat_id', 'active'],
 };
@@ -726,7 +731,7 @@ const pick = (res, body) => RESOURCES[res].filter(c => body[c] !== undefined)
 admin.get('/:res(offers|numbers|contacts)', wrap(async (req, res) => {
   if (req.params.res === 'offers') {
     return res.json((await db.query(`SELECT o.*, (SELECT count(*)::int FROM photos p WHERE p.offer_id = o.id) AS photos
-      FROM offers o ORDER BY country, name`)).rows);
+      FROM offers o ORDER BY country, category, name`)).rows);
   }
   res.json((await db.query(`SELECT * FROM ${req.params.res} ORDER BY id`)).rows);
 }));
@@ -737,6 +742,7 @@ function checkPrices(res, body) {
     body.countries = list;
   }
   if (res !== 'offers') return;
+  if (body.category !== undefined) body.category = String(body.category || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   if (body.group_link !== undefined) {
     body.group_link = String(body.group_link || '').trim();
     if (body.group_link && !/^https:\/\/(chat\.whatsapp\.com|(www\.)?whatsapp\.com\/channel)\/\S+$/.test(body.group_link))
