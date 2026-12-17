@@ -105,6 +105,7 @@ async function initDb() {
     ALTER TABLE offers ADD COLUMN IF NOT EXISTS group_link text NOT NULL DEFAULT '';
     ALTER TABLE offers ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '';
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS wamid text;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
     CREATE INDEX IF NOT EXISTS messages_wamid ON messages (wamid) WHERE wamid IS NOT NULL;
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_msg_id bigint;
     -- Connaissances : fiches question/réponse proposées après une intervention humaine, utilisées une fois validées
@@ -507,8 +508,8 @@ async function runTool(use, num, conv) {
 async function learnFromHandoff(c) {
   if (!anthropic || c.handoff_msg_id == null) return;
   const { rows } = await db.query(
-    `(SELECT id, role, source, content FROM messages WHERE conversation_id = $1 AND id <= $2 ORDER BY id DESC LIMIT 8)
-     UNION ALL (SELECT id, role, source, content FROM messages WHERE conversation_id = $1 AND id > $2 ORDER BY id LIMIT 60)
+    `(SELECT id, role, source, content FROM messages WHERE conversation_id = $1 AND id <= $2 AND deleted_at IS NULL ORDER BY id DESC LIMIT 8)
+     UNION ALL (SELECT id, role, source, content FROM messages WHERE conversation_id = $1 AND id > $2 AND deleted_at IS NULL ORDER BY id LIMIT 60)
      ORDER BY id`, [c.id, c.handoff_msg_id]);
   await db.query('UPDATE conversations SET handoff_reason = NULL, handoff_msg_id = NULL WHERE id = $1', [c.id]);
   if (!rows.some(m => m.id > c.handoff_msg_id && m.source === 'human')) return; // le conseiller n'a rien écrit
@@ -542,9 +543,12 @@ async function askClaude(num, conv, image) {
   const tools = served.length > 1 ? TOOLS : TOOLS.filter(t => t.name !== 'set_delivery_country');
   const [s, { rows: hist }] = await Promise.all([
     getSettings(),
-    db.query('SELECT role, source, content FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20', [conv.id]),
+    db.query('SELECT role, source, content, deleted_at FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20', [conv.id]),
   ]);
-  for (const m of hist) if (m.source === 'human') m.content = `[Conseiller] ${m.content}`;
+  for (const m of hist) {
+    if (m.deleted_at) m.content = `[Message ANNULÉ par la boutique (erreur) : ne pas en tenir compte. Si le client s'y réfère, explique poliment que c'était une erreur. Contenu annulé : « ${m.content.slice(0, 500)} »]`;
+    else if (m.source === 'human') m.content = `[Conseiller] ${m.content}`;
+  }
   const { rows: know } = await db.query(
     "SELECT question, answer FROM knowledge WHERE status = 'approved' AND country IN ('ALL', $1) ORDER BY id LIMIT 150", [num.country]);
   const loadSystem = async () => {
@@ -596,9 +600,9 @@ async function quotedContext(convId, m) {
   }
   if (m.context?.id) {
     const { rows: [q] } = await db.query(
-      'SELECT role, content FROM messages WHERE conversation_id = $1 AND wamid = $2 ORDER BY id DESC LIMIT 1', [convId, m.context.id]);
+      'SELECT role, content, deleted_at FROM messages WHERE conversation_id = $1 AND wamid = $2 ORDER BY id DESC LIMIT 1', [convId, m.context.id]);
     out += q
-      ? `↩️ En réponse à ${q.role === 'user' ? 'son propre message' : 'notre message'} : « ${q.content.replace(/^(↩️|📢)[^\n]*\n/gu, '').replace(/\s+/g, ' ').slice(0, 300)} »\n`
+      ? `↩️ En réponse à ${q.role === 'user' ? 'son propre message' : q.deleted_at ? 'notre message ANNULÉ (erreur)' : 'notre message'} : « ${q.content.replace(/^(↩️|📢)[^\n]*\n/gu, '').replace(/\s+/g, ' ').slice(0, 300)} »\n`
       : '↩️ En réponse à un ancien message (contenu inconnu)\n';
   }
   return out;
@@ -850,11 +854,20 @@ admin.get('/conversations', wrap(async (_req, res) => {
       l.content AS last_message, l.role AS last_role, (l.photo_id IS NOT NULL OR l.media_id IS NOT NULL) AS last_image,
       (SELECT count(*)::int FROM messages u WHERE u.conversation_id = c.id AND u.role = 'user' AND u.id > c.read_id) AS unread
     FROM conversations c
-    LEFT JOIN LATERAL (SELECT content, role, photo_id, media_id FROM messages m WHERE m.conversation_id = c.id ORDER BY id DESC LIMIT 1) l ON true JOIN numbers n ON n.id = c.number_id
+    LEFT JOIN LATERAL (SELECT content, role, photo_id, media_id FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL ORDER BY id DESC LIMIT 1) l ON true JOIN numbers n ON n.id = c.number_id
     ORDER BY c.last_message_at DESC LIMIT 300`)).rows);
 }));
 admin.get('/conversations/:id(\\d+)/messages', wrap(async (req, res) => {
   res.json((await db.query('SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 200', [req.params.id])).rows.reverse());
+}));
+// Annuler un message envoyé par erreur. WhatsApp (API Cloud) ne permet pas de le retirer du téléphone du client :
+// il est marqué annulé dans la plateforme et l'IA reçoit la consigne de ne pas en tenir compte (ni d'en apprendre).
+admin.delete('/conversations/:id(\\d+)/messages/:mid(\\d+)', wrap(async (req, res) => {
+  const { rowCount } = await db.query(
+    `UPDATE messages SET deleted_at = now() WHERE id = $2 AND conversation_id = $1 AND role = 'assistant' AND deleted_at IS NULL`,
+    [req.params.id, req.params.mid]);
+  if (!rowCount) return res.status(404).json({ error: 'Message introuvable ou déjà annulé (seuls nos messages peuvent être annulés)' });
+  res.json({ ok: true });
 }));
 admin.post('/conversations/:id(\\d+)/read', wrap(async (req, res) => {
   await db.query('UPDATE conversations c SET read_id = COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id), 0) WHERE id = $1', [req.params.id]);

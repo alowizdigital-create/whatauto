@@ -90,6 +90,9 @@
   .b .quote { border-left:3px solid var(--accent); background:rgba(0,0,0,.06); padding:4px 8px; margin-bottom:4px; border-radius:4px; font-size:12px; color:var(--muted); white-space:pre-wrap; }
   .b img { display:block; max-width:min(300px, 100%); max-height:320px; border-radius:6px; margin:0 -3px 4px; cursor:zoom-in; }
   .b .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
+  .b .del { background:none; border:0; padding:0 0 0 6px; cursor:pointer; font-size:12px; opacity:0; }
+  .b:hover .del { opacity:.7; } @media (hover:none) { .b .del { opacity:.6; } }
+  .b.gone { opacity:.55; } .b.gone > div:not(.meta), .b.gone img { text-decoration:line-through; filter:grayscale(1); }
   .day { align-self:center; font-size:12px; background:var(--card); color:var(--muted); padding:3px 10px; border-radius:8px; margin:8px 0; box-shadow:0 1px 1px rgba(0,0,0,.06); }
   .banner { padding:8px 14px; font-size:13px; background:var(--card); color:var(--danger); border-bottom:1px solid var(--line); }
   .wa-foot { display:flex; gap:6px; align-items:flex-end; padding:8px 10px; background:var(--card); border-top:1px solid var(--line); }
@@ -642,7 +645,7 @@ async function convView(main) {
 
     async function loadMsgs(forceBottom) {
       const msgs = await api('GET', `/api/admin/conversations/${c.id}/messages`);
-      const sig = msgs.length + ':' + (msgs[msgs.length - 1]?.id || 0);
+      const sig = msgs.length + ':' + (msgs[msgs.length - 1]?.id || 0) + ':' + msgs.filter(m => m.deleted_at).length;
       if (sig === msgsSig || st.openId !== c.id) return;
       msgsSig = sig;
       const atBottom = forceBottom || body.scrollHeight - body.scrollTop - body.clientHeight < 80;
@@ -659,9 +662,15 @@ async function convView(main) {
         const img = src ? h('img', { src, alt: 'Photo', onclick: () => window.open(src, '_blank') }) : null;
         if (img) img.addEventListener('load', () => { if (stick) body.scrollTop = body.scrollHeight; }); // l'image agrandit la bulle
         if (img) img.addEventListener('error', () => img.replaceWith(h('div', { class: 'muted' }, '📷 Photo (plus disponible)')));
-        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, quote, img, text ? h('div', {}, ...linkify(text)) : null,
-          h('div', { class: 'meta' }, (m.role === 'assistant' ? (m.source === 'human' ? 'Conseiller · ' : 'IA · ') : '') +
-            d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))));
+        const del = m.role === 'assistant' && !m.deleted_at ? h('button', { class: 'del', title: 'Annuler ce message (erreur)', onclick: async () => {
+          if (!confirm("Annuler ce message ?\n\nIl sera barré ici et l'IA n'en tiendra plus compte.\n⚠️ WhatsApp ne permet pas de l'effacer du téléphone du client : pensez à lui envoyer une correction.")) return;
+          await api('DELETE', `/api/admin/conversations/${c.id}/messages/${m.id}`);
+          if (!input.value.trim()) input.value = 'Désolé, mon message précédent contenait une erreur, merci de ne pas en tenir compte. ';
+          input.focus(); await loadMsgs();
+        } }, '🗑️') : null;
+        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') + (m.deleted_at ? ' gone' : '') }, quote, img, text ? h('div', {}, ...linkify(text)) : null,
+          h('div', { class: 'meta' }, m.deleted_at ? '🚫 Annulé · ' : '', (m.role === 'assistant' ? (m.source === 'human' ? 'Conseiller · ' : 'IA · ') : '') +
+            d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }), del)));
       }
       body.replaceChildren(...(els.length ? els : [h('p', { class: 'muted', style: 'text-align:center' }, 'Aucun message.')]));
       const lastClient = [...msgs].reverse().find(m => m.role === 'user');
