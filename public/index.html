@@ -87,6 +87,7 @@
   .b { max-width:65%; padding:6px 9px 4px; border-radius:8px; background:var(--card); box-shadow:0 1px 1px rgba(0,0,0,.08); white-space:pre-wrap; word-wrap:break-word; align-self:flex-start; }
   .b.me { align-self:flex-end; background:var(--bubble); }
   .b a { color:#027eb5; text-decoration:underline; word-break:break-all; }
+  .b .quote { border-left:3px solid var(--accent); background:rgba(0,0,0,.06); padding:4px 8px; margin-bottom:4px; border-radius:4px; font-size:12px; color:var(--muted); white-space:pre-wrap; }
   .b img { display:block; max-width:min(300px, 100%); max-height:320px; border-radius:6px; margin:0 -3px 4px; cursor:zoom-in; }
   .b .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
   .day { align-self:center; font-size:12px; background:var(--card); color:var(--muted); padding:3px 10px; border-radius:8px; margin:8px 0; box-shadow:0 1px 1px rgba(0,0,0,.06); }
@@ -651,11 +652,14 @@ async function convView(main) {
         const d = new Date(m.created_at);
         if (d.toDateString() !== lastDay) { lastDay = d.toDateString(); els.push(h('div', { class: 'day' }, dayLabel(d))); }
         const src = m.media_id ? `/api/admin/media/${m.media_id}` : m.photo_id ? `/api/admin/photos/${m.photo_id}` : null;
-        const text = src ? stripPhotoTag(m.content).replace(/^\[Photo envoyée par le client\]\s?/, '') : m.content;
+        const qm = m.content.match(/^((?:(?:↩️|📢)[^\n]*\n)+)/u); // citation / publicité d'origine
+        const quote = qm ? h('div', { class: 'quote' }, qm[1].trim()) : null;
+        const body0 = qm ? m.content.slice(qm[1].length) : m.content;
+        const text = src ? stripPhotoTag(body0).replace(/^\[Photo envoyée par le client\]\s?/, '') : body0;
         const img = src ? h('img', { src, alt: 'Photo', onclick: () => window.open(src, '_blank') }) : null;
         if (img) img.addEventListener('load', () => { if (stick) body.scrollTop = body.scrollHeight; }); // l'image agrandit la bulle
         if (img) img.addEventListener('error', () => img.replaceWith(h('div', { class: 'muted' }, '📷 Photo (plus disponible)')));
-        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, img, text ? h('div', {}, ...linkify(text)) : null,
+        els.push(h('div', { class: 'b' + (m.role === 'assistant' ? ' me' : '') }, quote, img, text ? h('div', {}, ...linkify(text)) : null,
           h('div', { class: 'meta' }, (m.role === 'assistant' ? (m.source === 'human' ? 'Conseiller · ' : 'IA · ') : '') +
             d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))));
       }
