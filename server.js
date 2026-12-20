@@ -115,6 +115,17 @@ async function initDb() {
       status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved')),
       conversation_id integer REFERENCES conversations(id) ON DELETE SET NULL,
       created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+    -- Conseillers : accès limité aux conversations et commandes de leurs produits (session_ver : déconnexion forcée)
+    CREATE TABLE IF NOT EXISTS advisors (
+      id serial PRIMARY KEY, name text NOT NULL, login text NOT NULL UNIQUE, pass_hash text NOT NULL,
+      whatsapp text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true, session_ver integer NOT NULL DEFAULT 1,
+      created_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE offers ADD COLUMN IF NOT EXISTS advisor_id integer REFERENCES advisors(id) ON DELETE SET NULL;
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS advisor_id integer REFERENCES advisors(id) ON DELETE SET NULL;
+    -- Lu par le conseiller, séparément de l'administrateur (read_id)
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS advisor_read_id bigint NOT NULL DEFAULT 0;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS advisor_ids integer[] NOT NULL DEFAULT '{}';
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS author text;
   `);
   // Messages lus dans la plateforme : à la création de la colonne, l'historique existant est considéré comme lu
   const { rowCount: hasRead } = await db.query(
@@ -243,9 +254,20 @@ const digits = v => String(v || '').replace(/\D/g, '').replace(/^00/, '');
 // Alerte à l'équipe : Telegram et/ou WhatsApp perso, envoyé depuis le numéro du bot qui a reçu le client.
 // Hors de la fenêtre de 24 h (le membre de l'équipe n'a pas écrit au bot depuis 24 h), Meta impose un
 // modèle approuvé : réglage « alert_template » (modèle avec une seule variable {{1}}).
-async function alertStaff(num, text) {
-  const { rows } = await db.query(
-    "SELECT telegram_chat_id, whatsapp FROM contacts WHERE active AND (country = $1 OR country = 'ALL')", [num.country]);
+// advisorIds : conseillers des produits concernés, prévenus en plus des contacts généraux (sauf general = false).
+async function alertStaff(num, text, advisorIds = [], { general = true } = {}) {
+  const { rows: all } = await db.query(
+    `SELECT telegram_chat_id, whatsapp FROM contacts WHERE $3 AND active AND (country = $1 OR country = 'ALL')
+     UNION ALL SELECT '', whatsapp FROM advisors WHERE active AND id = ANY($2::int[])`,
+    [num.country, advisorIds.filter(Boolean), general]);
+  // Un même WhatsApp (contact et conseiller) ne reçoit l'alerte qu'une fois
+  const seen = new Set();
+  const rows = all.map(c => {
+    const w = digits(c.whatsapp);
+    if (!w || seen.has(w)) return { ...c, whatsapp: '' };
+    seen.add(w);
+    return c;
+  });
   const tg = env.TELEGRAM_BOT_TOKEN ? rows.filter(c => c.telegram_chat_id) : [];
   const wa = num.phone_number_id ? rows.filter(c => digits(c.whatsapp)) : [];
   if (!tg.length && !wa.length) { console.log('[ALERTE]', text); return; }
@@ -275,19 +297,37 @@ async function alertStaff(num, text) {
 // Message d'un membre de l'équipe au numéro du bot : pas d'IA. Il rouvre la fenêtre de 24 h des alertes.
 const staffAck = new Map();
 async function isStaff(waId) {
-  const { rows } = await db.query("SELECT whatsapp FROM contacts WHERE active AND whatsapp <> ''");
+  const { rows } = await db.query(
+    "SELECT whatsapp FROM contacts WHERE active AND whatsapp <> '' UNION SELECT whatsapp FROM advisors WHERE active AND whatsapp <> ''");
   return rows.some(c => digits(c.whatsapp) === digits(waId));
 }
 
-async function saveMessage(convId, role, content, source = role === 'user' ? 'client' : 'bot', { photoId = null, mediaId = null, wamid = null } = {}) {
-  await db.query('INSERT INTO messages (conversation_id, role, source, content, photo_id, media_id, wamid) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-    [convId, role, source, content, photoId, mediaId, wamid]);
+async function saveMessage(convId, role, content, source = role === 'user' ? 'client' : 'bot', { photoId = null, mediaId = null, wamid = null, author = null } = {}) {
+  await db.query('INSERT INTO messages (conversation_id, role, source, content, photo_id, media_id, wamid, author) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+    [convId, role, source, content, photoId, mediaId, wamid, author]);
   await db.query('UPDATE conversations SET last_message_at = now() WHERE id = $1', [convId]);
 }
 
-async function reply(num, conv, text, source = 'bot') {
+// Conseillers actifs des produits indiqués ; null = produit géré par l'administrateur
+async function advisorsOf(refs) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT a.id FROM offers o LEFT JOIN advisors a ON a.id = o.advisor_id AND a.active WHERE o.id = ANY($1::int[])`, [refs]);
+  return rows.map(r => r.id);
+}
+
+// Confie la conversation à un conseiller (null = administrateur). Le dernier message du client lui apparaît comme non lu.
+async function assignAdvisor(conv, advisorId) {
+  if ((conv.advisor_id ?? null) === (advisorId ?? null)) return;
+  await db.query(
+    `UPDATE conversations c SET advisor_id = $2, advisor_read_id =
+       COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user'), 1) - 1 WHERE id = $1`,
+    [conv.id, advisorId ?? null]);
+  conv.advisor_id = advisorId ?? null;
+}
+
+async function reply(num, conv, text, source = 'bot', author = null) {
   const wamid = await sendWhatsApp(num.phone_number_id, conv.wa_id, text);
-  await saveMessage(conv.id, 'assistant', text, source, { wamid });
+  await saveMessage(conv.id, 'assistant', text, source, { wamid, author });
 }
 
 // En passant au mode humain, on note la raison et le dernier message : au retour, l'IA reprend en sachant ce qui s'est passé
@@ -314,7 +354,7 @@ async function alertWaiting(num, conv, text) {
   lastWaitingAlert.set(conv.id, now);
   await alertStaff(num,
     `💬 Client en attente d'un conseiller (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
-    `+${conv.wa_id} ${conv.customer_name}\nDernier message : ${text.slice(0, 300)}`);
+    `+${conv.wa_id} ${conv.customer_name}\nDernier message : ${text.slice(0, 300)}`, [conv.advisor_id]);
 }
 
 // ---------- Claude ----------
@@ -371,7 +411,10 @@ const TOOLS = [
     description: "Transfère la conversation à un conseiller humain (le bot cesse de répondre). À utiliser si le client le demande, est mécontent, ou si l'information n'est pas dans le catalogue.",
     input_schema: {
       type: 'object',
-      properties: { reason: { type: 'string', description: 'Raison du transfert, en une phrase' } },
+      properties: {
+        reason: { type: 'string', description: 'Raison du transfert, en une phrase' },
+        product_ref: { type: 'integer', description: 'Numéro « réf » du produit dont parle le client, s\'il est connu : la conversation est confiée au conseiller de ce produit' },
+      },
       required: ['reason'],
     },
   },
@@ -452,15 +495,18 @@ async function runTool(use, num, conv) {
     const items = parts.join('\n');
     const phone = String(i.phone || '').trim() || `+${conv.wa_id}`;
     if (!String(i.address || '').trim()) return 'ERREUR : quartier ou point de repère manquant. Commande NON enregistrée : demande-le au client.';
+    const managers = await advisorsOf(offs.map(x => x.id)), advisorIds = managers.filter(Boolean);
     const { rows: [o] } = await db.query(
-      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-      [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total]);
+      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+      [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total, advisorIds]);
+    // Commande à plusieurs conseillers : chacun voit la commande, la conversation reste à l'un d'eux
+    if (!managers.includes(conv.advisor_id ?? null)) await assignAdvisor(conv, advisorIds[0]);
     await alertStaff(num,
       `🛒 Nouvelle commande #${o.id} (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
       `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
       `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
-      `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`);
+      `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`, advisorIds);
     // Groupe du type de produit commandé (au plus 2), sinon groupe général du pays
     const ordered = [...new Set(lines.map(l => offs.find(x => x.id === Number(l.product_ref))?.group_link).filter(Boolean))].slice(0, 2);
     const groups = ordered.length ? ordered : [(await getSettings())['group_' + num.country]].filter(Boolean);
@@ -485,6 +531,9 @@ async function runTool(use, num, conv) {
     const names = rows.filter((r, k) => sent.has(r.id) && rows.findIndex(x => x.id === r.id) === k)
       .map(r => `${r.name} (${sent.get(r.id)})`);
     const missing = refs.filter(id => !sent.has(id));
+    // Photos d'un seul conseiller : le client s'intéresse à ses produits
+    const managers = await advisorsOf([...sent.keys()]);
+    if (managers.length === 1 && managers[0]) await assignAdvisor(conv, managers[0]);
     return (names.length ? `Photos envoyées au client : ${names.join(', ')}.` : 'Aucune photo envoyée.') +
       (missing.length ? ` Pas de photo disponible pour les réf. ${missing.join(', ')}.` : '');
   }
@@ -495,10 +544,14 @@ async function runTool(use, num, conv) {
     return `Pays de livraison : ${COUNTRY_NAMES[i.country]}. Le catalogue a été mis à jour, utilise-le pour la suite.`;
   }
   if (use.name === 'request_human') {
+    if (Number.isInteger(i.product_ref)) {
+      const managers = await advisorsOf([i.product_ref]);
+      if (managers.length) await assignAdvisor(conv, managers[0]); // produit sans conseiller : administrateur
+    }
     await setHuman(conv.id, true, String(i.reason || '').slice(0, 300) || null);
     await alertStaff(num,
       `🙋 Client à reprendre (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
-      `+${conv.wa_id} ${conv.customer_name}\nRaison : ${i.reason || '—'}`);
+      `+${conv.wa_id} ${conv.customer_name}\nRaison : ${i.reason || '—'}`, [conv.advisor_id]);
     return 'Conversation transférée à un conseiller.';
   }
   return 'Outil inconnu.';
@@ -657,13 +710,13 @@ async function handleMessage(number, m, name) {
   } catch (e) {
     console.error('Erreur Claude', e);
     await setHuman(conv.id, true, 'Erreur technique de l\'IA');
-    await alertStaff(num, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
+    await alertStaff(num, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`, [conv.advisor_id]);
     out = 'Désolé, petit souci technique de notre côté. Un conseiller va vous répondre très vite 🙏';
   }
   if (!out) {
     // Réponse vide : ne jamais laisser le client sans nouvelles
     await setHuman(conv.id, true, 'L\'IA n\'a pas su répondre');
-    await alertStaff(num, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`);
+    await alertStaff(num, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`, [conv.advisor_id]);
     out = 'Merci pour votre message ! Un conseiller va vous répondre très vite 🙏';
   }
   await reply(num, conv, out);
@@ -716,23 +769,51 @@ const loginAttempts = new Map();
 function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p[0]));
 }
-function authed(req) {
-  const [v, s] = (cookies(req).sid || '').split('.');
-  return !!(v && s && safeEqual(s, sign(v)) && Number(v) > Date.now());
+const scrypt = (pw, salt) => new Promise((ok, ko) => crypto.scrypt(pw, salt, 32, (e, k) => (e ? ko(e) : ok(k.toString('hex')))));
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `${salt}:${await scrypt(pw, salt)}`;
+}
+async function checkPassword(pw, stored) {
+  const [salt, hash] = stored.split(':');
+  return safeEqual(await scrypt(pw, salt), hash);
 }
 
-app.post('/api/login', (req, res) => {
-  const ip = req.ip, now = Date.now();
-  const a = loginAttempts.get(ip);
-  if (a && a.reset > now && a.n >= 10) return res.status(429).json({ error: 'Trop de tentatives, réessayez dans 15 minutes.' });
-  if (!safeEqual(req.body?.password || '', env.ADMIN_PASSWORD)) {
+// Session : « expiration » (administrateur) ou « a:id:version:expiration » (conseiller, revérifié en base à chaque requête)
+async function sessionUser(req) {
+  const [v, s] = (cookies(req).sid || '').split('.');
+  if (!v || !s || !safeEqual(s, sign(v))) return null;
+  if (!v.startsWith('a:')) return Number(v) > Date.now() ? { owner: true, name: null } : null;
+  const [, id, ver, exp] = v.split(':');
+  if (!(Number(exp) > Date.now())) return null;
+  const { rows: [a] } = await db.query('SELECT id, name FROM advisors WHERE id = $1 AND session_ver = $2 AND active', [id, ver]);
+  return a ? { owner: false, id: a.id, name: a.name } : null;
+}
+
+app.post('/api/login', async (req, res) => {
+  try {
+    const ip = req.ip, now = Date.now();
+    const a = loginAttempts.get(ip);
+    if (a && a.reset > now && a.n >= 10) return res.status(429).json({ error: 'Trop de tentatives, réessayez dans 15 minutes.' });
+    // Compté avant la vérification : des essais simultanés ne contournent pas la limite
     loginAttempts.set(ip, a && a.reset > now ? { ...a, n: a.n + 1 } : { n: 1, reset: now + 15 * 60e3 });
-    return res.status(401).json({ error: 'Mot de passe incorrect' });
+    const login = String(req.body?.login || '').trim().toLowerCase(), password = String(req.body?.password || '');
+    let v = null;
+    const exp = now + 7 * 86400e3;
+    if (!login) {
+      if (safeEqual(password, env.ADMIN_PASSWORD)) v = String(exp);
+    } else {
+      const { rows: [adv] } = await db.query('SELECT id, pass_hash, session_ver FROM advisors WHERE login = $1 AND active', [login]);
+      if (adv && await checkPassword(password, adv.pass_hash)) v = `a:${adv.id}:${adv.session_ver}:${exp}`;
+    }
+    if (!v) return res.status(401).json({ error: login ? 'Identifiant ou mot de passe incorrect' : 'Mot de passe incorrect' });
+    loginAttempts.delete(ip);
+    res.setHeader('Set-Cookie', `sid=${v}.${sign(v)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('Connexion', e);
+    res.status(500).json({ error: 'Connexion impossible, réessayez.' });
   }
-  loginAttempts.delete(ip);
-  const exp = String(now + 7 * 86400e3);
-  res.setHeader('Set-Cookie', `sid=${exp}.${sign(exp)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`);
-  res.json({ ok: true });
 });
 app.post('/api/logout', (_req, res) => {
   res.setHeader('Set-Cookie', 'sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
@@ -740,22 +821,94 @@ app.post('/api/logout', (_req, res) => {
 });
 
 const admin = express.Router();
-admin.use((req, res, next) => (authed(req) ? next() : res.status(401).json({ error: 'Non connecté' })));
+admin.use((req, res, next) => {
+  sessionUser(req).then(u => {
+    if (!u) return res.status(401).json({ error: 'Non connecté' });
+    req.user = u;
+    next();
+  }).catch(next);
+});
+// Conseillers : tout est interdit sauf cette liste ; les conversations doivent leur être confiées
+const ADVISOR_ROUTES = [
+  ['GET', /^\/me$/], ['GET', /^\/orders$/], ['PUT', /^\/orders\/\d+$/], ['GET', /^\/conversations$/],
+  ['GET', /^\/conversations\/(\d+)\/(?:messages|product-photos)$/],
+  ['POST', /^\/conversations\/(\d+)\/(?:read|human|send|image|product-photo)$/],
+  ['DELETE', /^\/conversations\/(\d+)\/messages\/\d+$/],
+  ['GET', /^\/(?:media|photos)\/\d+$/],
+];
+admin.use((req, res, next) => {
+  if (req.user.owner) return next();
+  const m = ADVISOR_ROUTES.map(([method, re]) => method === req.method && req.path.match(re)).find(Boolean);
+  if (!m) return res.status(403).json({ error: "Réservé à l'administrateur" });
+  if (!m[1]) return next();
+  db.query('SELECT 1 FROM conversations WHERE id = $1 AND advisor_id = $2', [m[1], req.user.id])
+    .then(({ rowCount }) => (rowCount ? next() : res.status(404).json({ error: 'Conversation introuvable ou confiée à un autre conseiller' })))
+    .catch(next);
+});
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
   console.error(e);
   res.status(400).json({ error: e.code === '23514' ? 'Valeur invalide (pays ?)' : e.code === '23505' ? 'Cet élément existe déjà' : e.message });
 });
 
-admin.get('/me', (_req, res) => res.json({ ok: true, ai: !!anthropic, model: MODEL }));
+admin.get('/me', (req, res) => res.json({ ok: true, ai: !!anthropic, model: MODEL, owner: req.user.owner, name: req.user.name }));
+
+// Conseillers (administrateur uniquement). Le mot de passe n'est jamais renvoyé, seulement son empreinte est gardée.
+const ADVISOR_COLS = `a.id, a.name, a.login, a.whatsapp, a.active,
+  (SELECT string_agg(o.name, ', ' ORDER BY o.name) FROM offers o WHERE o.advisor_id = a.id) AS products`;
+function advisorInput(b, creating) {
+  const name = String(b.name || '').trim().slice(0, 60), login = String(b.login || '').trim().toLowerCase(), password = String(b.password || '');
+  if (!name) throw new Error('Nom obligatoire');
+  if (!/^[a-z0-9._-]{3,30}$/.test(login)) throw new Error('Identifiant : 3 à 30 lettres sans accent, chiffres, points ou tirets');
+  if ((creating || password) && password.length < 8) throw new Error('Mot de passe : 8 caractères minimum');
+  return { name, login, password, whatsapp: digits(b.whatsapp), active: b.active !== false };
+}
+admin.get('/advisors', wrap(async (_req, res) => {
+  res.json((await db.query(`SELECT ${ADVISOR_COLS} FROM advisors a ORDER BY a.name`)).rows);
+}));
+admin.post('/advisors', wrap(async (req, res) => {
+  const a = advisorInput(req.body, true);
+  const { rows: [r] } = await db.query('INSERT INTO advisors (name, login, pass_hash, whatsapp, active) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+    [a.name, a.login, await hashPassword(a.password), a.whatsapp, a.active]);
+  res.json(r);
+}));
+admin.put('/advisors/:id(\\d+)', wrap(async (req, res) => {
+  const a = advisorInput(req.body, false);
+  // Nouveau mot de passe ou compte désactivé : les sessions ouvertes sont coupées
+  const { rows: [r] } = await db.query(
+    `UPDATE advisors SET name = $1, login = $2, whatsapp = $3, active = $4, pass_hash = COALESCE($5, pass_hash),
+       session_ver = session_ver + CASE WHEN $5::text IS NOT NULL OR NOT $4 THEN 1 ELSE 0 END WHERE id = $6 RETURNING id`,
+    [a.name, a.login, a.whatsapp, a.active, a.password ? await hashPassword(a.password) : null, req.params.id]);
+  if (!r) return res.status(404).json({ error: 'Conseiller introuvable' });
+  res.json(r);
+}));
+admin.delete('/advisors/:id(\\d+)', wrap(async (req, res) => {
+  await db.query('DELETE FROM advisors WHERE id = $1', [req.params.id]);
+  res.json({ ok: true });
+}));
+admin.put('/conversations/:id(\\d+)/advisor', wrap(async (req, res) => {
+  const { rows: [c] } = await db.query(
+    `SELECT c.*, n.phone_number_id, n.label, COALESCE(c.country, n.country) AS country
+     FROM conversations c JOIN numbers n ON n.id = c.number_id WHERE c.id = $1`, [req.params.id]);
+  if (!c) return res.status(404).json({ error: 'Conversation introuvable' });
+  const id = req.body.advisor_id ? Number(req.body.advisor_id) : null;
+  if (id && !(await db.query('SELECT 1 FROM advisors WHERE id = $1 AND active', [id])).rowCount) return res.status(400).json({ error: 'Conseiller introuvable ou inactif' });
+  const changed = (c.advisor_id ?? null) !== id;
+  await assignAdvisor(c, id);
+  if (id && changed) {
+    alertStaff(c, `📌 Client confié par l'administrateur (${COUNTRY_NAMES[c.country]} – ${c.label})\n+${c.wa_id} ${c.customer_name}`, [id], { general: false })
+      .catch(e => console.error('Alerte conseiller', e.message));
+  }
+  res.json({ ok: true });
+}));
 
 // CRUD générique (colonnes autorisées uniquement)
 const RESOURCES = {
-  offers: ['country', 'category', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'active'],
+  offers: ['country', 'category', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'advisor_id', 'active'],
   numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
   contacts: ['country', 'name', 'whatsapp', 'telegram_chat_id', 'active'],
 };
 // Champ vide : texte → '' ; nombre → sans valeur (stock → 0)
-const NUMERIC = ['price', 'min_price', 'stock'];
+const NUMERIC = ['price', 'min_price', 'stock', 'advisor_id'];
 const pick = (res, body) => RESOURCES[res].filter(c => body[c] !== undefined)
   .map(c => [c, body[c] !== '' && body[c] !== null ? body[c] : c === 'stock' ? 0 : NUMERIC.includes(c) ? null : '']);
 
@@ -839,23 +992,31 @@ admin.put('/settings', wrap(async (req, res) => {
   res.json(await getSettings());
 }));
 
-admin.get('/orders', wrap(async (_req, res) => {
-  res.json((await db.query(`SELECT o.*, c.wa_id FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id
-    ORDER BY o.id DESC LIMIT 500`)).rows);
+const advisorId = req => (req.user.owner ? null : req.user.id); // null = administrateur, voit tout
+admin.get('/orders', wrap(async (req, res) => {
+  res.json((await db.query(`SELECT o.*, c.wa_id,
+      (SELECT string_agg(a.name, ', ' ORDER BY a.name) FROM advisors a WHERE a.id = ANY(o.advisor_ids)) AS advisors
+    FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id
+    WHERE $1::int IS NULL OR $1 = ANY(o.advisor_ids) ORDER BY o.id DESC LIMIT 500`, [advisorId(req)])).rows);
 }));
 admin.put('/orders/:id(\\d+)', wrap(async (req, res) => {
   if (!STATUSES.includes(req.body.status)) return res.status(400).json({ error: 'Statut invalide' });
-  res.json((await db.query('UPDATE orders SET status = $1 WHERE id = $2 RETURNING *', [req.body.status, req.params.id])).rows[0]);
+  const { rows: [o] } = await db.query('UPDATE orders SET status = $1 WHERE id = $2 AND ($3::int IS NULL OR $3 = ANY(advisor_ids)) RETURNING *',
+    [req.body.status, req.params.id, advisorId(req)]);
+  if (!o) return res.status(404).json({ error: 'Commande introuvable' });
+  res.json(o);
 }));
 
-admin.get('/conversations', wrap(async (_req, res) => {
+admin.get('/conversations', wrap(async (req, res) => {
   res.json((await db.query(`
-    SELECT c.*, n.label AS number_label, COALESCE(c.country, n.country) AS country,
+    SELECT c.*, n.label AS number_label, a.name AS advisor_name, COALESCE(c.country, n.country) AS country,
       l.content AS last_message, l.role AS last_role, (l.photo_id IS NOT NULL OR l.media_id IS NOT NULL) AS last_image,
-      (SELECT count(*)::int FROM messages u WHERE u.conversation_id = c.id AND u.role = 'user' AND u.id > c.read_id) AS unread
+      (SELECT count(*)::int FROM messages u WHERE u.conversation_id = c.id AND u.role = 'user' AND u.id > CASE WHEN $1::int IS NULL THEN c.read_id ELSE c.advisor_read_id END) AS unread
     FROM conversations c
     LEFT JOIN LATERAL (SELECT content, role, photo_id, media_id FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL ORDER BY id DESC LIMIT 1) l ON true JOIN numbers n ON n.id = c.number_id
-    ORDER BY c.last_message_at DESC LIMIT 300`)).rows);
+    LEFT JOIN advisors a ON a.id = c.advisor_id
+    WHERE $1::int IS NULL OR c.advisor_id = $1
+    ORDER BY c.last_message_at DESC LIMIT 300`, [advisorId(req)])).rows);
 }));
 admin.get('/conversations/:id(\\d+)/messages', wrap(async (req, res) => {
   res.json((await db.query('SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 200', [req.params.id])).rows.reverse());
@@ -870,11 +1031,13 @@ admin.delete('/conversations/:id(\\d+)/messages/:mid(\\d+)', wrap(async (req, re
   res.json({ ok: true });
 }));
 admin.post('/conversations/:id(\\d+)/read', wrap(async (req, res) => {
-  await db.query('UPDATE conversations c SET read_id = COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id), 0) WHERE id = $1', [req.params.id]);
+  await db.query(`UPDATE conversations c SET ${req.user.owner ? 'read_id' : 'advisor_read_id'} = COALESCE((SELECT max(id) FROM messages m WHERE m.conversation_id = c.id), 0) WHERE id = $1`, [req.params.id]);
   res.json({ ok: true });
 }));
 admin.get('/media/:id(\\d+)', wrap(async (req, res) => {
-  const { rows: [p] } = await db.query('SELECT mime, data FROM media WHERE id = $1', [req.params.id]);
+  const { rows: [p] } = await db.query(`SELECT mime, data FROM media WHERE id = $1 AND ($2::int IS NULL OR EXISTS (
+    SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.media_id = media.id AND c.advisor_id = $2))`,
+    [req.params.id, advisorId(req)]);
   if (!p) return res.sendStatus(404);
   res.set('Cache-Control', 'private, max-age=86400').type(p.mime).send(p.data);
 }));
@@ -914,7 +1077,7 @@ admin.post('/conversations/:id(\\d+)/send', wrap(async (req, res) => {
   const { rows: [row] } = await db.query(
     `SELECT c.*, n.phone_number_id FROM conversations c JOIN numbers n ON n.id = c.number_id WHERE c.id = $1`, [req.params.id]);
   if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
-  await reply({ phone_number_id: row.phone_number_id }, row, text, 'human');
+  await reply({ phone_number_id: row.phone_number_id }, row, text, 'human', req.user.name);
   res.json({ ok: true });
 }));
 
@@ -934,7 +1097,7 @@ admin.post('/conversations/:id(\\d+)/image', express.raw({ type: IMAGE_TYPES, li
   const id = await uploadMedia(row.phone_number_id, req.body, mime);
   const wamid = await postMessage(row.phone_number_id, { to: row.wa_id, type: 'image', image: { id, ...(caption ? { caption } : {}) } });
   await saveMessage(row.id, 'assistant', `[Photo envoyée]${caption ? ' ' + caption : ''}`, 'human',
-    { mediaId: await storeMedia(mime, req.body), wamid });
+    { mediaId: await storeMedia(mime, req.body), wamid, author: req.user.name });
   res.json({ ok: true });
 }));
 admin.get('/conversations/:id(\\d+)/product-photos', wrap(async (req, res) => {
@@ -942,17 +1105,17 @@ admin.get('/conversations/:id(\\d+)/product-photos', wrap(async (req, res) => {
   if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
   res.json((await db.query(
     `SELECT p.id, o.id AS offer_id, o.name, o.price FROM photos p JOIN offers o ON o.id = p.offer_id
-     WHERE o.active AND o.country = $1 ORDER BY o.name, p.id`, [row.sell_country])).rows);
+     WHERE o.active AND o.country = $1 AND ($2::int IS NULL OR o.advisor_id = $2) ORDER BY o.name, p.id`, [row.sell_country, advisorId(req)])).rows);
 }));
 admin.post('/conversations/:id(\\d+)/product-photo', wrap(async (req, res) => {
   const row = await convForSend(req.params.id);
   if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
   const { rows: [p] } = await db.query(
-    'SELECT p.id, o.name FROM photos p JOIN offers o ON o.id = p.offer_id WHERE p.id = $1', [req.body.photo_id]);
+    'SELECT p.id, o.name FROM photos p JOIN offers o ON o.id = p.offer_id WHERE p.id = $1 AND ($2::int IS NULL OR o.advisor_id = $2)', [req.body.photo_id, advisorId(req)]);
   if (!p) return res.status(404).json({ error: 'Photo introuvable' });
   const caption = String(req.body.caption || '').trim().slice(0, 1000);
   const wamid = await sendPhoto(row.phone_number_id, row.wa_id, p.id, caption);
-  await saveMessage(row.id, 'assistant', `[Photo envoyée : ${p.name}]${caption ? ' ' + caption : ''}`, 'human', { photoId: p.id, wamid });
+  await saveMessage(row.id, 'assistant', `[Photo envoyée : ${p.name}]${caption ? ' ' + caption : ''}`, 'human', { photoId: p.id, wamid, author: req.user.name });
   res.json({ ok: true });
 }));
 
