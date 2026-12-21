@@ -118,7 +118,7 @@
 <div id="root"></div>
 <script>
 const COUNTRY = { CM: 'Cameroun', CF: 'Centrafrique', ALL: 'Les deux pays' };
-const STATUS = { new: 'Nouvelle', confirmed: 'Confirmée', delivered: 'Livrée', cancelled: 'Annulée' };
+const STATUS = { deposit: 'Acompte à verser', new: 'Nouvelle', confirmed: 'Confirmée', delivered: 'Livrée', cancelled: 'Annulée' };
 const SCHEMAS = {
   offers: { title: 'Produits en vente', hint: "L'IA lit cette liste en direct : ce qui est « en vente » et en stock est proposé aux clients du pays concerné.",
     fields: [
@@ -129,11 +129,13 @@ const SCHEMAS = {
       { k: 'min_price', l: 'Dernier prix (minimum en négociation)', t: 'number', ph: 'vide = prix ferme, pas de rabais' },
       { k: 'stock', l: 'Stock', t: 'number' },
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
+      { k: 'deposit_percent', l: 'Sur commande : acompte (%) avant fabrication', t: 'number', ph: 'ex : 50 (vide = paiement à la livraison)' },
+      { k: 'custom_fields', l: 'Sur commande : détails à demander au client', t: 'text', ph: 'ex : prénom à graver, police, couleur (or/argent), longueur' },
       { k: 'group_link', l: 'Groupe WhatsApp de ce type de produit (facultatif)', t: 'text', ph: 'https://chat.whatsapp.com/… (vide = groupe général du pays)' },
       { k: 'advisor_id', l: 'Conseiller responsable', t: 'select', opts: [['', 'Administrateur']] },
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
-    ], cols: ['country', 'category', 'name', 'price', 'min_price', 'stock', 'delivery_delay', 'advisor_id', 'photos', 'active'] },
+    ], cols: ['country', 'category', 'name', 'price', 'min_price', 'stock', 'deposit_percent', 'delivery_delay', 'advisor_id', 'photos', 'active'] },
   numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API. Un numéro peut vendre dans les deux pays : le client reçoit le catalogue de son pays d'après son indicatif (+237 Cameroun, +236 Centrafrique), et l'IA change de catalogue s'il dit être livré dans l'autre pays.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
@@ -160,7 +162,7 @@ SCHEMAS.advisors = { title: 'Conseillers', hint: "Chaque conseiller se connecte 
     { k: 'whatsapp', l: 'WhatsApp pour les alertes (avec indicatif)', t: 'text', ph: 'ex : 237 6XX XX XX XX' },
     { k: 'active', l: 'Actif (décoché = accès coupé)', t: 'checkbox' },
   ], cols: ['name', 'login', 'whatsapp', 'products', 'active'] };
-const COL_LABELS = { photos: 'Photos', products: 'Produits gérés' };
+const COL_LABELS = { photos: 'Photos', products: 'Produits gérés', deposit_percent: 'Acompte' };
 const SETTINGS = [
   ['business_name', 'Nom de la boutique', 'text'],
   ['tone', 'Ton et style des réponses', 'textarea'],
@@ -171,6 +173,8 @@ const SETTINGS = [
   ['group_CM', 'Groupe / chaîne WhatsApp GÉNÉRAL – Cameroun (pour les produits sans groupe propre ; vide = aucun)', 'text'],
   ['group_CF', 'Groupe / chaîne WhatsApp GÉNÉRAL – Centrafrique (pour les produits sans groupe propre ; vide = aucun)', 'text'],
   ['location_CF', 'Localisation en Centrafrique (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
+  ['deposit_CM', "Sur commande – Cameroun : comment verser l'acompte (agence de livraison, adresse, numéro Orange Money de l'agence, reçu…)", 'textarea', "ex : Versez l'acompte à l'agence XXX (Akwa, face …) en espèces, ou par Orange Money au 6XX XX XX XX (nom : XXX). L'agence vous remet un reçu et nous informe."],
+  ['deposit_CF', "Sur commande – Centrafrique : comment verser l'acompte", 'textarea'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
 const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
@@ -309,6 +313,7 @@ function cell(f, v) {
   if (f.opts) return f.opts.find(([k]) => k === String(v ?? ''))?.[1] || '';
   if (f.t === 'select') return f.o[v] || v;
   if (f.k === 'price' || f.k === 'min_price') return fmtPrice(v);
+  if (f.k === 'deposit_percent') return v > 0 ? `Sur commande, ${v} %` : '—';
   return v ?? '';
 }
 
@@ -409,17 +414,24 @@ async function ordersView(main) {
   const rows = await api('GET', '/api/admin/orders');
   main.replaceChildren(h('div', { class: 'card' },
     h('h2', {}, 'Commandes'),
-    h('p', { class: 'muted' }, 'Enregistrées par l\'IA après confirmation du client. Paiement à la livraison.'),
+    h('p', { class: 'muted' }, 'Enregistrées par l\'IA après confirmation du client. Paiement à la livraison ; produits sur commande : acompte d\'abord. Quand l\'agence confirme l\'acompte, cliquez « Acompte reçu » : le client est prévenu sur WhatsApp.'),
     h('div', { class: 'scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, ['N°', 'Date', 'Pays', 'Client', 'Livraison', 'Articles', 'Statut'].map(t => h('th', {}, t)))),
       h('tbody', {}, rows.length ? rows.map(o => h('tr', {},
         h('td', {}, '#' + o.id), h('td', {}, fmtDate(o.created_at)), h('td', {}, COUNTRY[o.country] || o.country),
         h('td', {}, o.customer_name, h('br'), h('span', { class: 'muted' }, o.phone), o.wa_id ? h('div', { class: 'muted' }, 'WA +' + o.wa_id) : null),
         h('td', {}, o.city, h('br'), h('span', { class: 'muted' }, o.address)),
-        h('td', { style: 'white-space:pre-line' }, o.items, o.total != null ? h('div', {}, h('strong', {}, 'Total : ' + fmtPrice(o.total))) : null, o.notes ? h('div', { class: 'muted' }, o.notes) : null,
+        h('td', { style: 'white-space:pre-line' }, o.items, o.total != null ? h('div', {}, h('strong', {}, 'Total : ' + fmtPrice(o.total))) : null,
+          o.deposit ? h('div', {}, `💰 Acompte ${fmtPrice(o.deposit)} ${o.deposit_paid_at ? '✅ reçu le ' + fmtDate(o.deposit_paid_at) : '⏳ en attente'} — reste ${fmtPrice((o.total || 0) - o.deposit)} à la livraison`) : null, o.notes ? h('div', { class: 'muted' }, o.notes) : null,
           me.owner && o.advisors ? h('div', { class: 'muted' }, '👤 ' + o.advisors) : null),
         h('td', {}, h('select', { value: o.status, onchange: async e => { try { await api('PUT', '/api/admin/orders/' + o.id, { status: e.target.value }); } catch (x) { alert(x.message); } } },
-          Object.entries(STATUS).map(([v, l]) => h('option', { value: v, selected: v === o.status }, l))))))
+          Object.entries(STATUS).map(([v, l]) => h('option', { value: v, selected: v === o.status }, l))),
+          o.status === 'deposit' ? h('button', { class: 'btn', style: 'margin-top:6px', onclick: async e => {
+            if (!confirm(`Confirmer que l'agence a reçu l'acompte de ${fmtPrice(o.deposit)} pour la commande #${o.id} ? Le client sera prévenu sur WhatsApp.`)) return;
+            e.target.disabled = true;
+            try { const r = await api('POST', `/api/admin/orders/${o.id}/deposit-paid`);
+              if (!r.sent) alert("Acompte enregistré, mais le message WhatsApp n'a pas pu partir (client silencieux depuis plus de 24 h ?). Prévenez-le par téléphone.");
+              ordersView(main); } catch (x) { alert(x.message); e.target.disabled = false; } } }, '✅ Acompte reçu') : null)))
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
 }
 

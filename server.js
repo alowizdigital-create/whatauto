@@ -27,7 +27,7 @@ function guessCountry(num, waId) {
 const MAX_PHOTOS_PER_OFFER = 4;
 const MAX_PHOTOS_PER_SEND = 10;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
-const STATUSES = ['new', 'confirmed', 'delivered', 'cancelled'];
+const STATUSES = ['deposit', 'new', 'confirmed', 'delivered', 'cancelled'];
 const SETTING_DEFAULTS = {
   business_name: 'Ma boutique',
   tone: 'Chaleureux, professionnel et rassurant. Phrases courtes adaptées à WhatsApp, quelques emojis avec modération.',
@@ -38,6 +38,8 @@ const SETTING_DEFAULTS = {
   location_CF: '',
   group_CM: '',
   group_CF: '',
+  deposit_CM: '',
+  deposit_CF: '',
   alert_template: '',
 };
 
@@ -126,6 +128,11 @@ async function initDb() {
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS advisor_read_id bigint NOT NULL DEFAULT 0;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS advisor_ids integer[] NOT NULL DEFAULT '{}';
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS author text;
+    -- Produits sur commande (personnalisés) : acompte en % avant fabrication, détails à recueillir auprès du client
+    ALTER TABLE offers ADD COLUMN IF NOT EXISTS deposit_percent integer;
+    ALTER TABLE offers ADD COLUMN IF NOT EXISTS custom_fields text NOT NULL DEFAULT '';
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit integer;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit_paid_at timestamptz;
   `);
   // Messages lus dans la plateforme : à la création de la colonne, l'historique existant est considéré comme lu
   const { rowCount: hasRead } = await db.query(
@@ -377,6 +384,7 @@ const TOOLS = [
               product_ref: { type: 'integer', description: 'Numéro « réf » du produit dans le catalogue' },
               quantity: { type: 'integer', description: 'Quantité' },
               unit_price: { type: 'integer', description: 'Prix unitaire convenu avec le client, en FCFA (prix normal, ou prix négocié)' },
+              custom_details: { type: 'string', description: 'Produit SUR COMMANDE uniquement : tous les détails de personnalisation donnés par le client (ex : prénom à graver, couleur, taille)' },
             },
             required: ['product_ref', 'quantity', 'unit_price'],
           },
@@ -407,6 +415,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'notify_deposit',
+    description: "Prévient l'équipe qu'un client dit avoir versé l'acompte d'une commande sur commande (ou envoie le reçu de l'agence). Ne confirme JAMAIS toi-même le paiement : l'équipe vérifie auprès de l'agence de livraison.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        order_ref: { type: 'integer', description: 'Numéro de la commande (#…), s\'il est connu' },
+        note: { type: 'string', description: 'Ce que dit le client (montant, moyen : espèces à l\'agence ou Orange Money, référence…)' },
+      },
+      required: ['note'],
+    },
+  },
+  {
     name: 'request_human',
     description: "Transfère la conversation à un conseiller humain (le bot cesse de répondre). À utiliser si le client le demande, est mécontent, ou si l'information n'est pas dans le catalogue.",
     input_schema: {
@@ -424,27 +444,29 @@ function buildSystem(country, offers, s, served = [country], know = []) {
   const cats = [...new Set(offers.map(o => o.category || 'Autres'))];
   const multi = cats.length > 1;
   const line = o => `- [réf ${o.id}] ${o.name} — ${fcfa(o.price)}` +
-        `${o.price != null && o.min_price != null && o.min_price < o.price ? ` (prix plancher CONFIDENTIEL : ${fcfa(o.min_price)})` : ' (prix ferme, pas de rabais)'} — ${o.stock > 0 ? `en stock (${o.stock})` : 'ÉPUISÉ'}` +
+        `${o.price != null && o.min_price != null && o.min_price < o.price ? ` (prix plancher CONFIDENTIEL : ${fcfa(o.min_price)})` : ' (prix ferme, pas de rabais)'} — ${o.deposit_percent > 0 ? `SUR COMMANDE (fabriqué pour le client) : acompte ${o.deposit_percent} % à verser avant fabrication, reste à la livraison${o.custom_fields ? ` — détails à demander : ${o.custom_fields}` : ''}` : o.stock > 0 ? `en stock (${o.stock})` : 'ÉPUISÉ'}` +
         ` — livraison : ${o.delivery_delay || 'délai à confirmer'} — ${o.photos ? `${o.photos} photo(s)` : 'pas de photo'}` +
         `${o.group_link ? ` — groupe : ${o.group_link}` : ''}` +
         `${o.description ? `\n  ${o.description}` : ''}`;
   const catalog = !offers.length ? '(aucun produit en vente actuellement)'
     : !multi ? offers.map(line).join('\n')
     : cats.map(c => `CATÉGORIE « ${c} »\n` + offers.filter(o => (o.category || 'Autres') === c).map(line).join('\n')).join('\n\n');
+  const onOrder = offers.some(o => o.deposit_percent > 0);
   return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Pays de livraison du client : ${COUNTRY_NAMES[country]}.${served.length > 1 ? ` La boutique vend aussi en ${served.filter(c => c !== country).map(c => COUNTRY_NAMES[c]).join(', ')} : si le client dit qu'il est ou veut être livré là-bas, appelle set_delivery_country avant de parler produits ou prix (les catalogues, prix et stocks sont différents selon le pays).` : ''}
 Réponds dans la langue du client (français par défaut, anglais s'il écrit en anglais).
 Ton : ${s.tone}
 
 RÈGLES
 - Utilise UNIQUEMENT le catalogue ci-dessous pour les produits, prix, stocks et délais. N'invente jamais un produit, un prix, une promotion ou un délai.
-- Ne propose jamais un produit ÉPUISÉ ; propose une alternative du catalogue si possible.
-- Paiement : ${s.payment}
+- Ne propose jamais un produit ÉPUISÉ (les produits SUR COMMANDE ne sont jamais épuisés) ; propose une alternative du catalogue si possible.
+- Paiement : ${s.payment}${onOrder ? ' (EXCEPTION : produits SUR COMMANDE, acompte d\'abord puis le reste à la livraison, voir plus bas ; cette exception prime sur la politique de paiement)' : ''}
 - Livraison : ${s.delivery}
 ${s['group_' + country] || offers.some(o => o.group_link) ? `- Groupes WhatsApp de la boutique : chaque produit peut avoir son groupe (« groupe : … » dans le catalogue) ; propose le groupe du produit qui intéresse le client, sinon ${s['group_' + country] ? `le groupe général (${s['group_' + country]})` : 'rien'}. Ne propose JAMAIS de groupe en début de conversation ni pendant une vente ou une négociation. Propose-la seulement (1) juste après une commande enregistrée, ou (2) si le client dit qu'il n'achète pas maintenant / veut réfléchir, pour qu'il reste informé des nouveautés et promos, ou (3) s'il demande comment suivre vos nouveautés. Un seul lien de groupe (deux au maximum si la commande mélange deux types de produits), une seule fois par conversation : si le lien figure déjà dans l'historique, ne le redonne pas sauf si le client le demande.
 ` : ''}- Localisation de la boutique en ${COUNTRY_NAMES[country]} (si le client demande où vous êtes, une adresse, un point de retrait ou s'il peut passer) : ${s['location_' + country] ? s['location_' + country] : 'non renseignée : ne donne aucune adresse, rappelle que la livraison est gratuite et se fait chez le client, et si le client insiste pour venir sur place, appelle request_human.'}
   Ne donne jamais la localisation d'un autre pays que celui du client.
 - Pour une commande, il suffit de : produit(s) et quantité, numéro à appeler, et quartier ou point de repère. Ne demande rien d'autre (pas de nom, pas d'adresse complète). Pour le numéro, demande s'il faut appeler ce numéro WhatsApp ou un autre. Récapitule (avec le total) et demande une confirmation explicite AVANT d'appeler create_order. Après l'enregistrement, indique qu'un livreur appellera le client.
-${multi ? `- Le catalogue est classé en catégories (${cats.join(', ')}). Ne montre JAMAIS tout le catalogue d'un coup : si le client demande le catalogue sans préciser, demande-lui d'abord quelle catégorie l'intéresse (cite les catégories), puis ne présente que les produits de CETTE catégorie. S'il nomme déjà un type de produit (ex : perruques, montres), va directement à la catégorie correspondante. Ne parle d'une autre catégorie que s'il la demande.
+${onOrder ? `- Produits SUR COMMANDE (personnalisés) : ils sont fabriqués pour le client, donc paiement en deux fois : un acompte (le % indiqué) AVANT la fabrication, puis le reste à la livraison. Explique-le simplement dès que le client s'y intéresse. En plus du numéro et du quartier, recueille un par un TOUS les détails à demander indiqués pour le produit (fais-les répéter ou épeler en cas de doute, ex : orthographe du prénom). Le récapitulatif doit contenir les détails de personnalisation, le total, le montant de l'acompte et le reste à payer à la livraison ; mets ces détails dans custom_details de create_order. Après l'enregistrement, donne au client les instructions pour verser l'acompte (telles quelles) : ${s['deposit_' + country] || 'non renseignées : dis-lui qu\'un conseiller va lui indiquer comment verser l\'acompte, puis appelle request_human'}. Précise que la fabrication démarre dès que l'agence nous confirme l'acompte. Si le client dit avoir payé ou envoie un reçu, remercie-le, appelle notify_deposit et dis-lui que l'équipe vérifie auprès de l'agence et lui confirme ; ne confirme jamais toi-même un paiement. Les messages « ✅ Acompte reçu » dans l'historique viennent de la boutique : le paiement est alors confirmé.
+` : ''}${multi ? `- Le catalogue est classé en catégories (${cats.join(', ')}). Ne montre JAMAIS tout le catalogue d'un coup : si le client demande le catalogue sans préciser, demande-lui d'abord quelle catégorie l'intéresse (cite les catégories), puis ne présente que les produits de CETTE catégorie. S'il nomme déjà un type de produit (ex : perruques, montres), va directement à la catégorie correspondante. Ne parle d'une autre catégorie que s'il la demande.
 ` : ''}- Si le client demande le catalogue, des photos ou à voir un produit : appelle send_product_photos avec les réf. des produits concernés (en vente, en stock, avec photos${multi ? ', de la seule catégorie qui l\'intéresse' : ''}), puis demande-lui brièvement lequel l'intéresse. Pour un produit sans photo, décris-le simplement.
 - Si le client envoie une photo : compare-la au catalogue. Si un produit correspond clairement, propose-le (et envoie sa photo) ; sinon dis honnêtement que tu ne l'as pas et propose ce qui s'en rapproche le plus. En cas de doute, appelle request_human.
 - Si le client demande un humain, est mécontent, ou pose une question hors catalogue que tu ne peux pas trancher : appelle request_human et dis-lui qu'un conseiller va lui répondre.
@@ -476,10 +498,10 @@ async function runTool(use, num, conv) {
     // Contrôle côté serveur : produit du catalogue du pays, prix jamais sous le plancher ni au-dessus du prix normal
     const lines = Array.isArray(i.lines) ? i.lines : [];
     if (!lines.length) return 'ERREUR : aucun article. Commande NON enregistrée.';
-    const { rows: offs } = await db.query('SELECT id, name, price, min_price, group_link FROM offers WHERE id = ANY($1) AND country = $2 AND active',
+    const { rows: offs } = await db.query('SELECT id, name, price, min_price, group_link, deposit_percent, custom_fields FROM offers WHERE id = ANY($1) AND country = $2 AND active',
       [lines.map(l => Number(l.product_ref)).filter(Number.isInteger), num.country]);
     const parts = [];
-    let total = 0;
+    let total = 0, deposit = 0;
     for (const l of lines) {
       const o = offs.find(x => x.id === Number(l.product_ref));
       const qty = Number(l.quantity), unit = Number(l.unit_price);
@@ -489,28 +511,34 @@ async function runTool(use, num, conv) {
       const floor = o.min_price != null && o.min_price < o.price ? o.min_price : o.price;
       if (!Number.isInteger(unit) || unit > o.price) return `ERREUR : prix invalide pour « ${o.name} » (le prix normal est ${fcfa(o.price)}). Commande NON enregistrée.`;
       if (unit < floor) return `ERREUR : le prix de « ${o.name} » est trop bas, ce rabais n'est pas autorisé. Commande NON enregistrée. Reviens vers le client avec un prix autorisé, sans révéler de minimum.`;
-      parts.push(`${qty} x ${o.name} à ${fcfa(unit)}${unit < o.price ? ` (rabais, prix normal ${fcfa(o.price)})` : ''}`);
+      const details = String(l.custom_details || '').trim().slice(0, 500);
+      if (o.deposit_percent > 0 && o.custom_fields && !details) return `ERREUR : détails de personnalisation manquants pour « ${o.name} » (à demander : ${o.custom_fields}). Commande NON enregistrée : demande-les au client.`;
+      parts.push(`${qty} x ${o.name} à ${fcfa(unit)}${unit < o.price ? ` (rabais, prix normal ${fcfa(o.price)})` : ''}${o.deposit_percent > 0 ? ` — SUR COMMANDE${details ? ` — personnalisation : ${details}` : ''}` : ''}`);
       total += qty * unit;
+      if (o.deposit_percent > 0) deposit += Math.ceil(qty * unit * Math.min(o.deposit_percent, 100) / 100);
     }
     const items = parts.join('\n');
     const phone = String(i.phone || '').trim() || `+${conv.wa_id}`;
     if (!String(i.address || '').trim()) return 'ERREUR : quartier ou point de repère manquant. Commande NON enregistrée : demande-le au client.';
     const managers = await advisorsOf(offs.map(x => x.id)), advisorIds = managers.filter(Boolean);
     const { rows: [o] } = await db.query(
-      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-      [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total, advisorIds]);
+      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids, deposit, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+      [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total, advisorIds,
+       deposit || null, deposit ? 'deposit' : 'new']);
     // Commande à plusieurs conseillers : chacun voit la commande, la conversation reste à l'un d'eux
     if (!managers.includes(conv.advisor_id ?? null)) await assignAdvisor(conv, advisorIds[0]);
     await alertStaff(num,
       `🛒 Nouvelle commande #${o.id} (${COUNTRY_NAMES[num.country]} – ${num.label})\n` +
       `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
-      `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal à encaisser : ${fcfa(total)}` +
+      `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal : ${fcfa(total)}` +
+      (deposit ? `\n💰 SUR COMMANDE : acompte ${fcfa(deposit)} à verser à l'agence avant fabrication, reste ${fcfa(total - deposit)} à la livraison. Quand l'agence confirme : Commandes → « Acompte reçu ».` : `\nTotal à encaisser : ${fcfa(total)}`) +
       `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`, advisorIds);
     // Groupe du type de produit commandé (au plus 2), sinon groupe général du pays
     const ordered = [...new Set(lines.map(l => offs.find(x => x.id === Number(l.product_ref))?.group_link).filter(Boolean))].slice(0, 2);
     const groups = ordered.length ? ordered : [(await getSettings())['group_' + num.country]].filter(Boolean);
-    return `Commande #${o.id} enregistrée. Total à payer à la livraison : ${fcfa(total)}.` +
+    return (deposit ? `Commande #${o.id} enregistrée, en attente de l'acompte. Total ${fcfa(total)} : acompte de ${fcfa(deposit)} à verser avant fabrication (donne maintenant au client les instructions de versement de l'acompte), puis ${fcfa(total - deposit)} à payer à la livraison.`
+      : `Commande #${o.id} enregistrée. Total à payer à la livraison : ${fcfa(total)}.`) +
       (groups.length ? ` Dans ton message de confirmation, après le récapitulatif, invite chaleureusement le client à rejoindre ${groups.length > 1 ? 'ces groupes de la boutique (un par type de produit)' : 'le groupe de la boutique'} pour les nouveautés et promotions, en donnant ${groups.length > 1 ? 'ces liens' : 'ce lien'} tel quel : ${groups.join(' et ')}` : '');
   }
   if (use.name === 'send_product_photos') {
@@ -542,6 +570,16 @@ async function runTool(use, num, conv) {
     await db.query('UPDATE conversations SET country = $2 WHERE id = $1', [conv.id, i.country]);
     conv.country = num.country = i.country; // num est ici la copie propre à cette conversation
     return `Pays de livraison : ${COUNTRY_NAMES[i.country]}. Le catalogue a été mis à jour, utilise-le pour la suite.`;
+  }
+  if (use.name === 'notify_deposit') {
+    const { rows: [o] } = Number.isInteger(i.order_ref)
+      ? await db.query('SELECT id, deposit, advisor_ids FROM orders WHERE id = $1 AND conversation_id = $2', [i.order_ref, conv.id])
+      : await db.query("SELECT id, deposit, advisor_ids FROM orders WHERE conversation_id = $1 AND status = 'deposit' ORDER BY id DESC LIMIT 1", [conv.id]);
+    await alertStaff(num,
+      `💰 Client qui dit avoir versé l'acompte${o ? ` — commande #${o.id}${o.deposit ? ` (${fcfa(o.deposit)})` : ''}` : ''}\n` +
+      `+${conv.wa_id} ${conv.customer_name}\nMessage : ${String(i.note || '—').slice(0, 300)}\nVérifiez avec l'agence puis Commandes → « Acompte reçu ».`,
+      o ? o.advisor_ids : [conv.advisor_id]);
+    return "L'équipe est prévenue et va vérifier auprès de l'agence. Dis au client qu'on lui confirme dès que c'est vérifié ; ne confirme pas le paiement toi-même.";
   }
   if (use.name === 'request_human') {
     if (Number.isInteger(i.product_ref)) {
@@ -830,7 +868,7 @@ admin.use((req, res, next) => {
 });
 // Conseillers : tout est interdit sauf cette liste ; les conversations doivent leur être confiées
 const ADVISOR_ROUTES = [
-  ['GET', /^\/me$/], ['GET', /^\/orders$/], ['PUT', /^\/orders\/\d+$/], ['GET', /^\/conversations$/],
+  ['GET', /^\/me$/], ['GET', /^\/orders$/], ['PUT', /^\/orders\/\d+$/], ['POST', /^\/orders\/\d+\/deposit-paid$/], ['GET', /^\/conversations$/],
   ['GET', /^\/conversations\/(\d+)\/(?:messages|product-photos)$/],
   ['POST', /^\/conversations\/(\d+)\/(?:read|human|send|image|product-photo)$/],
   ['DELETE', /^\/conversations\/(\d+)\/messages\/\d+$/],
@@ -903,12 +941,12 @@ admin.put('/conversations/:id(\\d+)/advisor', wrap(async (req, res) => {
 
 // CRUD générique (colonnes autorisées uniquement)
 const RESOURCES = {
-  offers: ['country', 'category', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'advisor_id', 'active'],
+  offers: ['country', 'category', 'name', 'description', 'price', 'min_price', 'stock', 'delivery_delay', 'group_link', 'advisor_id', 'deposit_percent', 'custom_fields', 'active'],
   numbers: ['label', 'country', 'countries', 'phone_number_id', 'display_phone', 'active'],
   contacts: ['country', 'name', 'whatsapp', 'telegram_chat_id', 'active'],
 };
 // Champ vide : texte → '' ; nombre → sans valeur (stock → 0)
-const NUMERIC = ['price', 'min_price', 'stock', 'advisor_id'];
+const NUMERIC = ['price', 'min_price', 'stock', 'advisor_id', 'deposit_percent'];
 const pick = (res, body) => RESOURCES[res].filter(c => body[c] !== undefined)
   .map(c => [c, body[c] !== '' && body[c] !== null ? body[c] : c === 'stock' ? 0 : NUMERIC.includes(c) ? null : '']);
 
@@ -934,6 +972,9 @@ function checkPrices(res, body) {
   }
   const p = body.price === '' ? null : body.price, m = body.min_price === '' ? null : body.min_price;
   if (m != null && p != null && Number(m) > Number(p)) throw new Error('Le prix plancher doit être inférieur ou égal au prix normal');
+  if (body.deposit_percent != null && body.deposit_percent !== '' && !(Number.isInteger(Number(body.deposit_percent)) && body.deposit_percent >= 0 && body.deposit_percent <= 100))
+    throw new Error("L'acompte doit être un pourcentage entre 0 et 100 (vide = paiement à la livraison)");
+  if (body.custom_fields !== undefined) body.custom_fields = String(body.custom_fields || '').trim().slice(0, 500);
 }
 admin.post('/:res(offers|numbers|contacts)', wrap(async (req, res) => {
   checkPrices(req.params.res, req.body);
@@ -1005,6 +1046,25 @@ admin.put('/orders/:id(\\d+)', wrap(async (req, res) => {
     [req.body.status, req.params.id, advisorId(req)]);
   if (!o) return res.status(404).json({ error: 'Commande introuvable' });
   res.json(o);
+}));
+
+// Acompte confirmé par l'agence : la commande passe en « Confirmée » et le client est prévenu sur WhatsApp
+admin.post('/orders/:id(\\d+)/deposit-paid', wrap(async (req, res) => {
+  const { rows: [o] } = await db.query(
+    `UPDATE orders SET status = 'confirmed', deposit_paid_at = now()
+     WHERE id = $1 AND status = 'deposit' AND ($2::int IS NULL OR $2 = ANY(advisor_ids)) RETURNING *`, [req.params.id, advisorId(req)]);
+  if (!o) return res.status(404).json({ error: 'Commande introuvable ou acompte déjà enregistré' });
+  let sent = false;
+  const conv = o.conversation_id && await convForSend(o.conversation_id);
+  if (conv) {
+    try {
+      await reply({ phone_number_id: conv.phone_number_id }, conv,
+        `✅ Acompte reçu pour votre commande #${o.id} (${fcfa(o.deposit)}). Merci ! La fabrication est lancée. ` +
+        `Il restera ${fcfa((o.total || 0) - (o.deposit || 0))} à payer à la livraison. Nous vous prévenons dès que c'est prêt.`, 'human', req.user.name);
+      sent = true;
+    } catch (e) { console.error('Acompte : message client', e.message); }
+  }
+  res.json({ ...o, sent });
 }));
 
 admin.get('/conversations', wrap(async (req, res) => {
