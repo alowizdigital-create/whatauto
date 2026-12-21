@@ -353,7 +353,7 @@ async function crudView(res, main) {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), res === 'advisors' ? null : h('div', {}, filter), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
       h('p', { class: 'muted' }, sc.hint),
-      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, sc.fields.find(f => f.k === k)?.l || (COL_LABELS[k] || k))), h('th'))), tbody))),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, COL_LABELS[k] || sc.fields.find(f => f.k === k)?.l || k)), h('th'))), tbody))),
     box);
 }
 
