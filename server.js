@@ -453,7 +453,7 @@ function buildSystem(country, offers, s, served = [country], know = []) {
     : cats.map(c => `CATÉGORIE « ${c} »\n` + offers.filter(o => (o.category || 'Autres') === c).map(line).join('\n')).join('\n\n');
   const onOrder = offers.some(o => o.deposit_percent > 0);
   return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». Pays de livraison du client : ${COUNTRY_NAMES[country]}.${served.length > 1 ? ` La boutique vend aussi en ${served.filter(c => c !== country).map(c => COUNTRY_NAMES[c]).join(', ')} : si le client dit qu'il est ou veut être livré là-bas, appelle set_delivery_country avant de parler produits ou prix (les catalogues, prix et stocks sont différents selon le pays).` : ''}
-Réponds dans la langue du client (français par défaut, anglais s'il écrit en anglais).
+Réponds dans la langue du client : français par défaut ; anglais seulement s'il écrit de vraies phrases en anglais (« ok », « okay », « yes », « thanks » seuls ne suffisent pas : reste dans la langue de la conversation).
 Ton : ${s.tone}
 
 RÈGLES
@@ -606,7 +606,8 @@ async function learnFromHandoff(c) {
   if (!rows.some(m => m.id > c.handoff_msg_id && m.source === 'human')) return; // le conseiller n'a rien écrit
   const transcript = rows.map(m => `${m.role === 'user' ? 'CLIENT' : m.source === 'human' ? 'CONSEILLER' : 'IA'}${m.id > c.handoff_msg_id ? '' : ' (avant le transfert)'} : ${m.content}`).join('\n');
   const r = await anthropic.messages.create({
-    model: MODEL, max_tokens: 1000,
+    // Outil imposé : incompatible avec la réflexion, désactivée ici (autorisée sur Haiku 5.5 en effort ≤ high)
+    model: MODEL, max_tokens: 4000, thinking: { type: 'disabled' },
     tools: [{
       name: 'proposer_fiches', description: 'Enregistre les fiches question/réponse proposées (liste vide si rien à retenir).',
       input_schema: { type: 'object', properties: { fiches: { type: 'array', maxItems: 3, items: { type: 'object',
@@ -657,12 +658,18 @@ async function askClaude(num, conv, image) {
       { type: 'text', text: last.content },
     ];
   }
+  // Le modèle réfléchit avant de répondre (réflexion adaptative, activée par défaut) : cette réflexion compte dans
+  // max_tokens. Avec une limite trop basse, la réponse était coupée ou vide. Effort « low » : suffisant pour la vente.
+  // Le texte écrit en même temps qu'un appel d'outil (ex : avec l'envoi des photos) est gardé.
+  const said = [];
+  const finish = () => whatsappFormat(said.join('\n').replace(/^\s*\[Conseiller\]\s*/i, '').trim());
   for (let step = 0; step < 5; step++) {
-    const r = await anthropic.messages.create({ model: MODEL, max_tokens: 800, system, tools, messages });
+    const r = await anthropic.messages.create({ model: MODEL, max_tokens: 16000, output_config: { effort: 'low' }, system, tools, messages });
+    const text = r.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    if (text) said.push(text);
+    if (r.stop_reason === 'max_tokens') console.error(`Claude : réponse coupée (max_tokens), conversation ${conv.id}`);
     const uses = r.content.filter(b => b.type === 'tool_use');
-    if (r.stop_reason !== 'tool_use' || !uses.length) {
-      return r.content.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^\s*\[Conseiller\]\s*/i, '').trim();
-    }
+    if (r.stop_reason !== 'tool_use' || !uses.length) return finish();
     messages.push({ role: 'assistant', content: r.content });
     const results = [];
     const before = num.country;
@@ -670,7 +677,12 @@ async function askClaude(num, conv, image) {
     messages.push({ role: 'user', content: results });
     if (num.country !== before) system = await loadSystem(); // nouveau pays : nouveau catalogue
   }
-  return '';
+  return finish();
+}
+
+// WhatsApp : gras = *texte* (le **texte** de Markdown s'afficherait avec les étoiles), pas de titres #
+function whatsappFormat(t) {
+  return t.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/__(.+?)__/g, '_$1_').replace(/^#{1,6}\s+/gm, '');
 }
 
 // ---------- Traitement des messages entrants ----------
