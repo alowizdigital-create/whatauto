@@ -1020,9 +1020,9 @@ admin.use((req, res, next) => {
 });
 // Conseillers : tout est interdit sauf cette liste ; les conversations doivent leur être confiées
 const ADVISOR_ROUTES = [
-  ['GET', /^\/me$/], ['GET', /^\/orders$/], ['PUT', /^\/orders\/\d+$/], ['POST', /^\/orders\/\d+\/deposit-paid$/], ['GET', /^\/conversations$/],
-  ['GET', /^\/conversations\/(\d+)\/(?:messages|product-photos)$/],
-  ['POST', /^\/conversations\/(\d+)\/(?:read|human|send|image|product-photo)$/],
+  ['GET', /^\/me$/], ['GET', /^\/orders(?:\/latest)?$/], ['PUT', /^\/orders\/\d+$/], ['POST', /^\/orders\/\d+\/deposit-paid$/], ['GET', /^\/conversations$/],
+  ['GET', /^\/conversations\/(\d+)\/(?:messages|product-photos|info)$/],
+  ['POST', /^\/conversations\/(\d+)\/(?:read|human|send|image|product-photo|order)$/],
   ['DELETE', /^\/conversations\/(\d+)\/messages\/\d+$/],
   ['GET', /^\/(?:media|photos)\/\d+$/],
 ];
@@ -1302,6 +1302,11 @@ admin.get('/orders', wrap(async (req, res) => {
     FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id
     WHERE o.shop_id = $2 AND ($1::int IS NULL OR $1 = ANY(o.advisor_ids)) ORDER BY o.id DESC LIMIT 500`, [advisorId(req), req.shopId])).rows);
 }));
+// Alertes de l'interface : dernière commande et commandes à traiter (nouvelles ou acompte attendu)
+admin.get('/orders/latest', wrap(async (req, res) => {
+  res.json((await db.query(`SELECT COALESCE(max(id), 0)::int AS last_id, count(*) FILTER (WHERE status IN ('new', 'deposit'))::int AS todo
+    FROM orders WHERE shop_id = $2 AND ($1::int IS NULL OR $1 = ANY(advisor_ids))`, [advisorId(req), req.shopId])).rows[0]);
+}));
 admin.put('/orders/:id(\\d+)', wrap(async (req, res) => {
   if (!STATUSES.includes(req.body.status)) return res.status(400).json({ error: 'Statut invalide' });
   const { rows: [o] } = await db.query('UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $4 AND ($3::int IS NULL OR $3 = ANY(advisor_ids)) RETURNING *',
@@ -1433,6 +1438,50 @@ admin.get('/conversations/:id(\\d+)/product-photos', wrap(async (req, res) => {
     `SELECT p.id, o.id AS offer_id, o.name, o.price FROM photos p JOIN offers o ON o.id = p.offer_id
      WHERE o.active AND o.country = $1 AND o.shop_id = $3 AND ($2::int IS NULL OR o.advisor_id = $2) ORDER BY o.name, p.id`, [row.sell_country, advisorId(req), req.shopId])).rows);
 }));
+// Fiche client : ses commandes et les produits du pays (pour créer une commande à la main)
+admin.get('/conversations/:id(\\d+)/info', wrap(async (req, res) => {
+  const row = await convForSend(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
+  const [orders, offers] = await Promise.all([
+    db.query('SELECT id, status, total, deposit, created_at FROM orders WHERE conversation_id = $1 AND shop_id = $2 ORDER BY id DESC LIMIT 20', [row.id, req.shopId]),
+    db.query(`SELECT o.id, o.name, o.price, o.deposit_percent, o.custom_fields, (SELECT min(p.id) FROM photos p WHERE p.offer_id = o.id) AS photo_id
+      FROM offers o WHERE o.active AND o.country = $1 AND o.shop_id = $2 ORDER BY o.name`, [row.sell_country, req.shopId])]);
+  res.json({ country: row.sell_country, ad: row.ad, created_at: row.created_at, orders: orders.rows, offers: offers.rows });
+}));
+// Commande saisie par l'équipe (client au téléphone, en boutique…) : mêmes contrôles de catalogue, prix libre (> 0)
+admin.post('/conversations/:id(\\d+)/order', wrap(async (req, res) => {
+  const row = await convForSend(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
+  const b = req.body || {};
+  const lines = Array.isArray(b.lines) ? b.lines : [];
+  if (!lines.length) return res.status(400).json({ error: 'Ajoutez au moins un produit' });
+  if (!String(b.address || '').trim()) return res.status(400).json({ error: 'Indiquez le quartier ou un point de repère' });
+  const { rows: offs } = await db.query('SELECT id, name, price, deposit_percent FROM offers WHERE id = ANY($1) AND country = $2 AND shop_id = $3',
+    [lines.map(l => Number(l.ref)).filter(Number.isInteger), row.sell_country, req.shopId]);
+  const cmapO = await shopCountries(req.shopId), M = n => money(n, cur(cmapO, row.sell_country));
+  const parts = [], lineData = [];
+  let total = 0, deposit = 0;
+  for (const l of lines) {
+    const o = offs.find(x => x.id === Number(l.ref));
+    const qty = Number(l.qty), unit = Number(l.unit);
+    if (!o) return res.status(400).json({ error: 'Produit introuvable pour le pays de ce client' });
+    if (!Number.isInteger(qty) || qty < 1 || !Number.isInteger(unit) || unit < 1) return res.status(400).json({ error: `Quantité ou prix invalide pour « ${o.name} »` });
+    const details = String(l.details || '').trim().slice(0, 500);
+    parts.push(`${qty} x ${o.name} à ${M(unit)}${o.price != null && unit < o.price ? ` (rabais, prix normal ${M(o.price)})` : ''}${o.deposit_percent > 0 ? ` — SUR COMMANDE${details ? ` — personnalisation : ${details}` : ''}` : ''}`);
+    lineData.push({ ref: o.id, name: o.name, qty, unit });
+    total += qty * unit;
+    if (o.deposit_percent > 0) deposit += Math.ceil(qty * unit * Math.min(o.deposit_percent, 100) / 100);
+  }
+  const advisorIds = (await advisorsOf(offs.map(x => x.id))).filter(Boolean);
+  if (!req.user.owner && !advisorIds.includes(req.user.id)) advisorIds.push(req.user.id); // le conseiller qui la saisit la voit
+  const { rows: [o] } = await db.query(
+    `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids, deposit, status, lines, shop_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+    [row.id, row.sell_country, String(b.customer_name || row.customer_name || '').trim(), String(b.phone || '').trim() || `+${row.wa_id}`,
+     String(b.city || '').trim(), String(b.address).trim(), parts.join('\n'), [String(b.notes || '').trim(), `Saisie par ${req.user.name || 'l\'administrateur'}`].filter(Boolean).join(' · '),
+     total, advisorIds, deposit || null, deposit ? 'deposit' : 'new', JSON.stringify(lineData), req.shopId]);
+  res.json(o);
+}));
 admin.post('/conversations/:id(\\d+)/product-photo', wrap(async (req, res) => {
   const row = await convForSend(req.params.id);
   if (!row) return res.status(404).json({ error: 'Conversation introuvable' });
@@ -1553,7 +1602,7 @@ setInterval(() => subscriptionReminders().catch(e => console.error('Rappels', e)
 app.use('/api/admin', admin);
 // La page d'admin est toujours revérifiée : après un déploiement, le navigateur charge la nouvelle version
 app.use(express.static(new URL('./public', import.meta.url).pathname, {
-  setHeaders: (res, path) => { if (path.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+  setHeaders: (res, path) => { if (/\.html$|sw\.js$/.test(path)) res.setHeader('Cache-Control', 'no-cache'); },
 }));
 
 await initDb();

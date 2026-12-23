@@ -20,6 +20,9 @@ Langue de travail avec le propriétaire : **français**.
   conseillers = leurs conversations. Toute requête d'admin doit filtrer par `req.shopId`.
 - Inscription en ligne des commerçants (`POST /api/signup`, lien sur la page de connexion) : boutique + gérant, essai `TRIAL_DAYS` (7) jours,
   `SIGNUP_ENABLED=false` pour fermer. Onglet « Démarrage » (étapes) ; le numéro WhatsApp est demandé (`/number-request`) puis connecté par l'administrateur WhatAuto.
+- Interface (`public/index.html`) : menu à gauche sur ordinateur, barre d'onglets en bas sur téléphone, icônes SVG et alertes façon messagerie
+  (fenêtres d'alerte, notifications via `public/sw.js`, application installable `manifest.webmanifest`). Fiche client dans les conversations,
+  avec création de commande par l'équipe (`POST /conversations/:id/order`).
 - Abonnement : `shops.paid_until` (vide = illimité), rappels WhatsApp 3 jours avant, IA et accès coupés `GRACE_DAYS` (5) jours après.
 - `server.js` : Express + PostgreSQL + SDK Anthropic. Webhook `/webhook` (signature `X-Hub-Signature-256`
   vérifiée avec `APP_SECRET`), API d'admin `/api/admin/*` (cookie de session), interface statique `public/index.html`.
