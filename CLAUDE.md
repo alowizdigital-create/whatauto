@@ -20,7 +20,7 @@ Langue de travail avec le propriétaire : **français**.
   conseillers = leurs conversations. Toute requête d'admin doit filtrer par `req.shopId`.
 - Comptes commerçants (table `accounts`, `shops.account_id`) : un compte possède une ou plusieurs boutiques. Après la connexion, le compte
   et l'administrateur WhatAuto arrivent sur « Mes boutiques » (`/api/admin/hub`) et choisissent la boutique de travail (cookie `shop`).
-- Inscription en ligne des commerçants (`POST /api/signup`, lien sur la page de connexion) : compte + première boutique, essai `TRIAL_DAYS` (7) jours,
+- Inscription en ligne des commerçants (`POST /api/signup`, lien sur la page de connexion) : le compte, puis la boutique (nom + langue, réglage `language`), essai `TRIAL_DAYS` (7) jours,
   `SIGNUP_ENABLED=false` pour fermer. Onglet « Démarrage » (étapes) ; le numéro WhatsApp est demandé (`/number-request`) puis connecté par l'administrateur WhatAuto.
 - Interface (`public/index.html`) : menu à gauche sur ordinateur, barre d'onglets en bas sur téléphone, icônes SVG et alertes façon messagerie
   (fenêtres d'alerte, notifications via `public/sw.js`, application installable `manifest.webmanifest`). Fiche client dans les conversations,

@@ -242,6 +242,9 @@
     .hub-menu { display:flex; overflow-x:auto; } .hub-menu a { white-space:nowrap; }
     .insights { grid-template-columns:minmax(0, 1fr); } .ins + .ins { border-left:0; border-top:1px solid var(--line); }
   }
+  .first-shop { max-width:470px; margin:6vh auto; padding:0 14px; display:flex; flex-direction:column; gap:16px; }
+  .first-shop .mav, .hub-menu .mav { width:34px; height:34px; border-radius:50%; background:var(--bg); display:grid; place-items:center; color:var(--muted); }
+  .hub-menu a[href] { text-decoration:none; }
   .mob-only { display:none !important; }
   @media (max-width:800px) { .mob-only { display:grid !important; } .desk-only { display:none !important; } }
 </style>
@@ -326,12 +329,15 @@ SCHEMAS.countries = { title: 'Pays de vente', hint: "Les pays où la boutique li
     { k: 'active', l: 'Actif', t: 'checkbox' },
   ], cols: ['code', 'name', 'phone_prefix', 'currency', 'active'] };
 const COL_LABELS = { photos: 'Photos', products: 'Produits gérés', deposit_percent: 'Acompte' };
+const LANGS = [['fr', 'Français'], ['en', 'English (anglais)'], ['es', 'Español (espagnol)'], ['pt', 'Português (portugais)'], ['ar', 'العربية (arabe)']];
+const langSelect = (value = 'fr', name) => h('select', { name }, LANGS.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
 const SETTINGS = [
   ['business_name', 'Nom de la boutique', 'text'],
   ['tone', 'Ton et style des réponses', 'textarea'],
   ['payment', 'Politique de paiement', 'textarea'],
   ['delivery', 'Politique de livraison', 'textarea'],
   ['rules', 'Règles et interdictions (une par ligne : « Toujours… », « Ne jamais… », garantie, retours, horaires…)', 'textarea', "Exemples :\n- Ne jamais promettre une livraison le jour même.\n- Ne jamais parler des concurrents.\n- Toujours vouvoyer le client.\n- Ne jamais accepter de paiement Mobile Money : uniquement en espèces à la livraison.\n- Si le client demande un produit qui n'est pas au catalogue, ne rien promettre : passer la main."],
+  ['language', "Langue de la boutique : l'IA répond dans cette langue, sauf si le client écrit dans une autre", 'lang'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
 // Administrateur WhatAuto : boutique affichée, mémorisée dans un cookie lu par le serveur (aussi pour les images)
@@ -524,22 +530,21 @@ function showSignup(trialDays) {
     const el = form.elements;
     if (el.password.value !== el.password2.value) { err.textContent = 'Les deux mots de passe ne sont pas identiques'; return; }
     try {
-      await api('POST', '/api/signup', { shop_name: el.shop_name.value, name: el.name.value, whatsapp: el.whatsapp.value, login: el.login.value.trim(), password: el.password.value });
-      current = 'setup'; start();
+      await api('POST', '/api/signup', { name: el.name.value, whatsapp: el.whatsapp.value, login: el.login.value.trim(), password: el.password.value });
+      start();
     } catch (x) { err.textContent = x.message; }
   } },
-    h('h2', {}, 'Créer mon compte boutique'),
-    h('p', { class: 'muted' }, `Essai gratuit de ${trialDays} jours. Vous configurez ensuite votre boutique : pays, produits, photos, réglages de l'IA, puis la connexion de votre numéro WhatsApp.`),
-    f('shop_name', 'Nom de votre boutique', 'text', 'ex : Awa Cosmétiques', 'organization'),
+    h('h2', {}, 'Créer mon compte'),
+    h('p', { class: 'muted' }, `D'abord votre compte, ensuite votre boutique. Essai gratuit de ${trialDays} jours pour chaque boutique.`),
     f('name', 'Votre nom', 'text', '', 'name'),
     f('whatsapp', 'Votre WhatsApp (avec indicatif) : vous y recevrez les commandes', 'tel', 'ex : 237 6XX XX XX XX', 'tel'),
     f('login', 'Identifiant de connexion (lettres sans accent, chiffres, - . _)', 'text', 'ex : awa-cosmetiques', 'username'),
     f('password', 'Mot de passe (8 caractères minimum)', 'password', '', 'new-password'),
     f('password2', 'Mot de passe (encore une fois)', 'password', '', 'new-password'),
-    err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer ma boutique'),
+    err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer mon compte'),
     h('p', { style: 'text-align:center;margin:14px 0 0' }, h('a', { href: '#', onclick: e => { e.preventDefault(); showLogin(); } }, 'J\'ai déjà un compte : me connecter')));
   root.replaceChildren(form);
-  form.elements.shop_name.focus();
+  form.elements.name.focus();
 }
 
 let current = 'stats';
@@ -788,6 +793,7 @@ async function ordersView(main) {
 
 
 // ---------- « Mes boutiques » : page d'arrivée du commerçant (et de l'administrateur WhatAuto) ----------
+const LANG_HINT = "Langue dans laquelle l'IA répond à vos clients. Si un client écrit dans une autre langue, elle lui répond dans sa langue. Modifiable ensuite dans Réglages de l'IA.";
 const TIERS = [[0, 'Bronze', '#c2410c'], [50, 'Argent', '#64748b'], [200, 'Or', '#ca8a04'], [1000, 'Platine', '#0e7490']];
 function shopState(s) {
   if (!s.active) return ['off', 'Désactivée'];
@@ -879,15 +885,35 @@ async function showHub(page = 'home') {
       : h('p', { class: 'muted' }, 'Contactez l\'équipe WhatAuto qui vous a ouvert votre accès.');
   }
   function newShopForm() {
-    const name = h('input', { placeholder: 'ex : Awa Bijoux' }), err = h('p', { class: 'err' });
+    const name = h('input', { placeholder: 'ex : Awa Bijoux' }), lang = langSelect('fr'), err = h('p', { class: 'err' });
     const close = () => modal.remove();
     const modal = h('div', { class: 'modal', onclick: e => { if (e.target === modal) close(); } }, h('form', { class: 'card', onsubmit: async e => {
       e.preventDefault();
-      try { const s = await api('POST', '/api/admin/hub/shops', { name: name.value }); close(); enterShop({ ...s, numbers: 0 }, 'setup'); } catch (x) { err.textContent = x.message; }
+      try { const s = await api('POST', '/api/admin/hub/shops', { name: name.value, language: lang.value }); close(); enterShop({ ...s, numbers: 0 }, 'setup'); } catch (x) { err.textContent = x.message; }
     } }, h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, 'Nouvelle boutique'), h('button', { class: 'ib', type: 'button', onclick: close }, ic('x'))),
       h('p', { class: 'muted' }, `Essai gratuit de ${d.trial_days} jours. Ses produits, réglages, conversations et commandes sont séparés de vos autres boutiques ; il lui faudra son propre numéro WhatsApp.`),
-      h('label', {}, 'Nom de la boutique'), name, err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer la boutique')));
+      h('label', {}, 'Nom de la boutique'), name, h('label', {}, 'Langue de la boutique'), lang, h('p', { class: 'muted', style: 'font-size:12.5px' }, LANG_HINT),
+      err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer la boutique')));
     document.body.append(modal); name.focus();
+  }
+  // Compte sans boutique (juste après l'inscription) : dernière étape, le nom et la langue de la boutique
+  if (d.account && !d.shops.length && page === 'home') {
+    const name = h('input', { placeholder: 'ex : Awa Cosmétiques', autocomplete: 'organization' }), lang = langSelect('fr'), err = h('p', { class: 'err' });
+    const form = h('form', { class: 'card', style: 'margin:0', onsubmit: async e => {
+      e.preventDefault();
+      try { const s = await api('POST', '/api/admin/hub/shops', { name: name.value, language: lang.value }); enterShop({ ...s, numbers: 0 }, 'setup'); } catch (x) { err.textContent = x.message; }
+    } }, h('h2', { style: 'text-align:center;font-size:22px;margin:4px 0 18px' }, "Il ne vous reste qu'une étape pour avoir votre boutique."),
+      h('label', {}, 'Nom de la boutique'), name, h('label', {}, 'Langue de la boutique'), lang,
+      h('p', { class: 'muted', style: 'font-size:12.5px;display:flex;gap:6px' }, ic('info', 'xs'), LANG_HINT), err,
+      h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;justify-content:center;padding:11px' }, 'Continuer'));
+    const acct = h('div', { class: 'card hub-menu', style: 'margin:0' },
+      h('div', { class: 'row', style: 'padding:8px 12px 10px;border-bottom:1px solid var(--line);margin-bottom:4px' }, h('span', { class: 'mav' }, ic('user', 'sm')), h('b', {}, d.name)),
+      h('a', { onclick: () => showHub('account') }, ic('gear', 'sm'), 'Gérer le compte'),
+      d.support ? h('a', { href: `https://wa.me/${d.support}`, target: '_blank', rel: 'noopener' }, ic('chat', 'sm'), 'Assistance') : null,
+      h('a', { onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, ic('logout', 'sm'), 'Déconnexion'));
+    root.replaceChildren(h('div', { class: 'first-shop' }, h('div', { class: 'logo', style: 'justify-content:center;color:var(--text);font-size:20px' }, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), form, acct));
+    name.focus();
+    return;
   }
   root.replaceChildren(h('div', { class: 'hub' },
     h('header', { class: 'hub-top' }, h('div', { class: 'logo' }, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), h('span', { class: 'grow' }),
@@ -1498,7 +1524,7 @@ async function settingsView(main) {
   } },
     h('h2', {}, 'Réglages de l\'IA'),
     h('p', { class: 'muted' }, 'Ces textes sont transmis à Claude avec le catalogue du pays du client.'),
-    fields.map(([k, l, t, ph]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, placeholder: ph || '', style: k === 'rules' ? 'min-height:160px' : null, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
+    fields.map(([k, l, t, ph]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, placeholder: ph || '', style: k === 'rules' ? 'min-height:160px' : null, value: s[k] || '' }) : t === 'lang' ? langSelect(s[k] || 'fr', k) : h('input', { name: k, value: s[k] || '' }))),
     err, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'));
   main.replaceChildren(form);
 }

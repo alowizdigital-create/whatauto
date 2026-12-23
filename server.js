@@ -57,7 +57,11 @@ const SETTING_DEFAULTS = {
   delivery: 'Livraison gratuite. Le délai dépend du produit : utilise le délai indiqué dans le catalogue.',
   rules: '',
   alert_template: '',
+  language: 'fr',
 };
+// Langue de la boutique : langue des réponses de l'IA par défaut (elle suit le client s'il écrit dans une autre langue)
+const LANGS = { fr: 'français', en: 'anglais', es: 'espagnol', pt: 'portugais', ar: 'arabe' };
+const langOf = v => (LANGS[v] ? v : 'fr');
 
 // ---------- Base de données ----------
 async function initDb() {
@@ -554,7 +558,7 @@ function buildSystem(country, offers, s, served = [country], know = [], cmap = {
   return `Tu es l'assistant commercial WhatsApp de « ${s.business_name} ». ${where}
 La boutique livre UNIQUEMENT en : ${served.map(C).join(', ')}. Si le client est dans un autre pays et veut y être livré, explique-lui poliment que la boutique ne livre pas encore là-bas (ne prends pas de commande pour ce pays).
 Prix en ${cur(cmap, country)}.
-Réponds dans la langue du client : français par défaut ; anglais seulement s'il écrit de vraies phrases en anglais (« ok », « okay », « yes », « thanks » seuls ne suffisent pas : reste dans la langue de la conversation).
+Réponds dans la langue du client : ${LANGS[langOf(s.language)]} par défaut ; une autre langue seulement s'il écrit de vraies phrases dans cette langue (« ok », « okay », « yes », « merci », « thanks » seuls ne suffisent pas : reste dans la langue de la conversation).
 Ton : ${s.tone}
 
 RÈGLES
@@ -979,15 +983,13 @@ app.post('/api/signup', async (req, res) => {
     if (a && a.reset > now && a.n >= 3) return res.status(429).json({ error: 'Trop d\'inscriptions depuis cette connexion, réessayez plus tard.' });
     signupAttempts.set(ip, a && a.reset > now ? { ...a, n: a.n + 1 } : { n: 1, reset: now + 3600e3 });
     const b = req.body || {};
-    const shopName = String(b.shop_name || '').trim().slice(0, 80);
-    if (!shopName) throw new Error('Nom de la boutique obligatoire');
     const mgr = advisorInput({ name: b.name, login: b.login, password: b.password, whatsapp: b.whatsapp, role: 'manager' }, true);
     if (digits(mgr.whatsapp).length < 8) throw new Error('Votre numéro WhatsApp (avec indicatif) est obligatoire');
-    const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
-    const { shop, acc } = await createShop({ name: shopName, paid: d, price: null, notes: `Inscription en ligne — ${mgr.name}, WhatsApp +${mgr.whatsapp}`, active: true }, mgr, true);
-    alertOwner(`🆕 Nouvelle boutique inscrite : « ${shop.name} »\nCommerçant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+    // Le compte d'abord ; la boutique (nom + langue) est créée à l'étape suivante, depuis « Mes boutiques »
+    const acc = await createAccount(mgr);
+    alertOwner(`🆕 Nouveau compte commerçant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}`);
     res.setHeader('Set-Cookie', [sessionCookie(req, `c:${acc.id}:1:${now + 7 * 86400e3}`), CLEAR_SHOP]);
-    res.json({ ok: true, trial_until: d });
+    res.json({ ok: true });
   } catch (e) {
     if (!(e instanceof Error) || e.code) console.error('Inscription', e);
     res.status(400).json({ error: e.message || 'Inscription impossible, réessayez.' });
@@ -1272,6 +1274,7 @@ admin.get('/settings', wrap(async (req, res) => res.json(await getSettings(req.s
 admin.put('/settings', wrap(async (req, res) => {
   const keys = [...Object.keys(SETTING_DEFAULTS), ...Object.keys(req.body).filter(k => COUNTRY_SETTING.test(k))];
   for (const k of keys) {
+    if (k === 'language' && !LANGS[req.body[k]]) continue;
     if (typeof req.body[k] === 'string') {
       await db.query('INSERT INTO settings (shop_id, key, value) VALUES ($1,$2,$3) ON CONFLICT (shop_id, key) DO UPDATE SET value = EXCLUDED.value',
         [req.shopId, k, req.body[k]]);
@@ -1553,19 +1556,22 @@ function shopInput(b) {
   if (paid && !/^\d{4}-\d{2}-\d{2}$/.test(paid)) throw new Error('Date de fin d\'abonnement invalide');
   const price = b.monthly_price === '' || b.monthly_price == null ? null : Number(b.monthly_price);
   if (price != null && !(Number.isInteger(price) && price >= 0)) throw new Error('Prix mensuel invalide');
-  return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false };
+  return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false, language: langOf(b.language) };
 }
 // Nouvelle boutique et son compte commerçant (propriétaire, peut ensuite créer d'autres boutiques)
-async function createShop(sh, mgr, signup = false) {
+async function createAccount(mgr) {
   if (await loginTaken(mgr.login)) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
-  const { rows: [acc] } = await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp) VALUES ($1,$2,$3,$4) RETURNING id',
-    [mgr.name, mgr.login, await hashPassword(mgr.password), mgr.whatsapp]);
+  return (await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp) VALUES ($1,$2,$3,$4) RETURNING id',
+    [mgr.name, mgr.login, await hashPassword(mgr.password), mgr.whatsapp])).rows[0];
+}
+async function createShop(sh, mgr, signup = false) {
+  const acc = await createAccount(mgr);
   return { shop: await addShop(sh, acc.id, mgr, signup), acc };
 }
 async function addShop(sh, accountId, owner, signup) {
   const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup, account_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
     [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup, accountId]);
-  await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2)", [shop.id, sh.name]);
+  await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2), ($1, 'language', $3)", [shop.id, sh.name, langOf(sh.language)]);
   await db.query("INSERT INTO countries (shop_id, code, name, phone_prefix, currency) VALUES ($1, 'CM', 'Cameroun', '237', 'FCFA')", [shop.id]); // modifiable dans l'onglet Pays
   // Le WhatsApp du gérant reçoit les alertes de sa boutique
   if (owner.whatsapp) await db.query("INSERT INTO contacts (shop_id, country, name, whatsapp) VALUES ($1, 'ALL', $2, $3)", [shop.id, owner.name, owner.whatsapp]);
@@ -1603,8 +1609,8 @@ admin.post('/hub/shops', hubOnly, wrap(async (req, res) => {
   if (n >= 10) throw new Error('10 boutiques maximum par compte. Contactez WhatAuto.');
   const { rows: [acc] } = await db.query('SELECT name, login, whatsapp FROM accounts WHERE id = $1', [req.user.account]);
   const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
-  const shop = await addShop({ name, paid: d, price: null, notes: `Créée par ${acc.name} (${acc.login})`, active: true }, req.user.account, acc, true);
-  alertOwner(`🆕 Nouvelle boutique « ${shop.name} » créée par ${acc.name} (${acc.login}).\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+  const shop = await addShop({ name, paid: d, price: null, notes: `Créée par ${acc.name} (${acc.login})`, active: true, language: langOf(req.body.language) }, req.user.account, acc, true);
+  alertOwner(`🆕 Nouvelle boutique « ${shop.name} » (${LANGS[langOf(req.body.language)]}) créée par ${acc.name} (${acc.login}) · WhatsApp +${acc.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
   res.json(shop);
 }));
 // Mon compte : nom, WhatsApp, mot de passe (l'ancien est demandé ; les autres sessions sont alors coupées)
