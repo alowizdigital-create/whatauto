@@ -30,6 +30,9 @@ services:
       APP_SECRET: ${APP_SECRET}
       VERIFY_TOKEN: ${VERIFY_TOKEN}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+      TRIAL_DAYS: ${TRIAL_DAYS:-7}
+      SUPPORT_WHATSAPP: ${SUPPORT_WHATSAPP:-}
       TZ: Africa/Douala
     expose:
       - "3000"

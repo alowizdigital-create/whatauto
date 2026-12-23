@@ -214,6 +214,34 @@
     table.cards td { border:0; padding:3px 0; } table.cards td:last-child, table.cards td[colspan] { grid-column:1 / -1; } table.cards td[data-empty] { display:none; }
     table.cards td[data-l]::before { content:attr(data-l); display:block; font-size:11.5px; color:var(--muted); }
   }
+  .hub { min-height:100vh; }
+  .hub-top { display:flex; align-items:center; gap:12px; padding:12px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  .hub-top .logo { color:var(--text); padding:0; }
+  .hub-grid { max-width:1120px; margin:24px auto; padding:0 20px; display:grid; grid-template-columns:250px minmax(0, 1fr); gap:20px; align-items:start; }
+  .hub-left { display:flex; flex-direction:column; gap:16px; } .hub-left .card { margin:0; }
+  .hub-menu { padding:8px; } .hub-menu a { display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:10px; cursor:pointer; color:var(--text); }
+  .hub-menu a:hover { background:var(--bg); } .hub-menu a.on { background:var(--bg); font-weight:600; } .hub-menu a.on .ico { color:var(--accent-d); }
+  .hub-main { margin:0; padding:24px; }
+  .hub-tier .medal { --c:#c2410c; margin:18px auto 14px; width:96px; height:96px; border-radius:50%; display:grid; place-items:center; align-content:center; gap:2px;
+    background:color-mix(in srgb, var(--c) 14%, transparent); color:var(--c); font-weight:700; font-size:13px; }
+  .pbar.light { background:var(--bg); margin-top:6px; }
+  .insights { display:grid; grid-template-columns:repeat(3, 1fr); border:1px solid var(--line); border-radius:12px; }
+  .ins { padding:16px; } .ins + .ins { border-left:1px solid var(--line); } .ins .row { gap:6px; font-size:13px; } .ins .v { font-size:24px; font-weight:600; margin-top:6px; }
+  .stores { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; }
+  .store { display:flex; gap:12px; align-items:center; border:1px solid var(--line); border-radius:12px; padding:14px; cursor:pointer; }
+  .store:hover { border-color:var(--accent); box-shadow:var(--shadow); } .store.closed { opacity:.65; }
+  .store .sic { width:42px; height:42px; border-radius:50%; border:1px solid var(--line); display:grid; place-items:center; color:var(--muted); flex:none; }
+  .store .sn { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .st { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; border-radius:6px; padding:1px 7px; margin-top:3px; }
+  .st.ok { background:var(--pill); color:var(--pill-ink); } .st.trial { background:#e0f2fe; color:#0369a1; } .st.late { background:#fef3c7; color:#b45309; }
+  .st.ko { background:#fde8ec; color:var(--danger); } .st.off { background:var(--bg); color:var(--muted); }
+  .shopbox .switch { display:inline-flex; align-items:center; gap:4px; margin-top:6px; font-size:12px; color:#7ae3c3; cursor:pointer; }
+  @media (max-width:800px) {
+    .hub-top { padding:10px 12px; } .hub-grid { grid-template-columns:minmax(0, 1fr); margin:12px auto; padding:0 12px; gap:12px; }
+    .hub-left { display:contents; } .hub-menu { order:1; } .hub-main { order:2; padding:16px; } .hub-tier { order:3; }
+    .hub-menu { display:flex; overflow-x:auto; } .hub-menu a { white-space:nowrap; }
+    .insights { grid-template-columns:minmax(0, 1fr); } .ins + .ins { border-left:0; border-top:1px solid var(--line); }
+  }
   .mob-only { display:none !important; }
   @media (max-width:800px) { .mob-only { display:grid !important; } .desk-only { display:none !important; } }
 </style>
@@ -343,6 +371,7 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   check: '<circle cx="12" cy="12" r="8.5"/><path d="M8 12.3l2.7 2.7L16 9.5"/>',
   trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+  arrow: '<path d="M7 17L17 7M9 7h8v8"/>',
   logout: '<path d="M14 4.5H6.5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1H14M10.5 12h10M17 8.5l3.5 3.5-3.5 3.5"/>',
 };
 function ic(name, size = '') {
@@ -466,6 +495,7 @@ async function api(method, url, body) {
   const r = await tracked(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   if (r.status === 401 && !url.endsWith('/login')) { showLogin(); throw new Error('Session expirée'); }
   const d = await r.json().catch(() => ({}));
+  if (r.status === 409 && d.hub) { leaveShop(); throw new Error(d.error); } // boutique fermée ou plus choisie
   if (!r.ok) throw new Error(d.error || 'Erreur ' + r.status);
   return d;
 }
@@ -521,6 +551,7 @@ const NAV = { stats: ['dash', 'Tableau de bord'], conversations: ['chat', 'Conve
 const DAILY = ['stats', 'conversations', 'orders', 'offers', 'knowledge'];
 async function start() {
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
+  if (me.hub && !me.chosen) return showHub();
   applyCountries(me.countries || []);
   lastOrderId = null; ordersTodo = 0;
   const keys = me.owner ? [...DAILY, ...(me.shop.id !== 1 ? ['setup'] : []), 'countries', 'numbers', 'advisors', 'contacts', 'settings', ...(me.super ? ['shops'] : [])]
@@ -537,15 +568,13 @@ async function start() {
     : k === 'knowledge' ? h('span', { class: 'cnt warn nav-know', style: 'display:none' })
     : k === 'orders' ? h('span', { class: 'cnt nav-orders', style: 'display:none' }) : null;
   const refreshBadges = () => { showPending(); updateTotals(); showOrdersBadge(); };
-  // Changer de boutique (administrateur WhatAuto) : tout est rechargé pour la boutique choisie
-  const shopSel = () => me.super && me.shops.length > 1 ? h('select', { title: 'Boutique affichée', onchange: e => {
-    setShop(e.target.value); convState.loaded = false; convState.list = []; convState.openId = null; document.querySelector('.sheet')?.remove(); start(); } },
-    me.shops.map(s => h('option', { value: s.id, selected: s.id === me.shop.id }, s.name + (s.active ? '' : ' (désactivée)')))) : null;
+  // Propriétaire (compte commerçant ou administrateur WhatAuto) : retour à « Mes boutiques » pour changer de boutique
+  const shopSel = () => me.hub ? h('a', { class: 'switch', onclick: () => { document.querySelector('.sheet')?.remove(); leaveShop(); } }, ic('store', 'xs'), 'Mes boutiques ›') : null;
   const logout = async () => { await api('POST', '/api/logout'); document.querySelector('.sheet')?.remove(); showLogin(); };
   const openMore = () => {
     const sh = h('div', { class: 'sheet', onclick: e => { if (e.target === sh) sh.remove(); } }, h('div', {},
       h('div', { class: 'muted', style: 'padding:6px 16px 10px;font-size:13px' }, (me.super ? 'Administrateur WhatAuto' : me.name) + ' · ' + me.shop.name),
-      me.super && me.shops.length > 1 ? h('div', { style: 'padding:0 16px 10px' }, shopSel()) : null,
+      me.hub ? h('a', { onclick: () => { sh.remove(); leaveShop(); } }, ic('store'), 'Mes boutiques') : null,
       keys.filter(k => !mobileKeys.includes(k)).map(k => h('a', { onclick: () => { sh.remove(); render(k); } }, ic(NAV[k][0]), h('span', { class: 'grow' }, NAV[k][1]), badgeFor(k))),
       h('a', { onclick: logout, style: 'color:var(--danger)' }, ic('logout'), 'Déconnexion')));
     document.body.append(sh); refreshBadges();
@@ -755,6 +784,116 @@ async function ordersView(main) {
               if (!r.sent) alert("Acompte enregistré, mais le message WhatsApp n'a pas pu partir (client silencieux depuis plus de 24 h ?). Prévenez-le par téléphone.");
               ordersView(main); } catch (x) { alert(x.message); e.target.disabled = false; } } }, '✅ Acompte reçu') : null)))
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
+}
+
+
+// ---------- « Mes boutiques » : page d'arrivée du commerçant (et de l'administrateur WhatAuto) ----------
+const TIERS = [[0, 'Bronze', '#c2410c'], [50, 'Argent', '#64748b'], [200, 'Or', '#ca8a04'], [1000, 'Platine', '#0e7490']];
+function shopState(s) {
+  if (!s.active) return ['off', 'Désactivée'];
+  if (!s.open) return ['ko', 'Expirée'];
+  if (s.days_left != null && s.days_left < 0) return ['late', 'À renouveler'];
+  if (s.signup && s.monthly_price == null && s.paid_until) return ['trial', 'Essai gratuit'];
+  return ['ok', 'Active'];
+}
+function enterShop(s, tab) {
+  setShop(s.id);
+  convState.loaded = false; convState.list = []; convState.openId = null;
+  current = tab || (s.numbers ? 'stats' : s.id === 1 ? 'stats' : 'setup');
+  start();
+}
+function leaveShop() {
+  stopPolling(); convState.onUpdate = null; convState.loaded = false; convState.list = []; convState.openId = null;
+  document.cookie = 'shop=; Path=/; SameSite=Strict; Max-Age=0';
+  document.body.classList.remove('chat-open');
+  showHub();
+}
+async function showHub(page = 'home') {
+  stopPolling();
+  let d;
+  try { d = await api('GET', '/api/admin/hub'); } catch (x) { if (root.childElementCount) return; throw x; }
+  const pages = [['home', 'globe', 'Accueil'], ...(d.account ? [['account', 'user', 'Mon compte']] : []), ['subs', 'cash', 'Abonnements'], ['help', 'chat', 'Assistance']];
+  const menu = h('nav', { class: 'card hub-menu' }, pages.map(([k, i, l]) => h('a', { class: k === page ? 'on' : '', onclick: () => showHub(k) }, ic(i, 'sm'), l)));
+  // Paliers : nombre de commandes livrées, toutes boutiques confondues
+  const delivered = d.sales.reduce((a, x) => a + x.delivered, 0);
+  const ti = TIERS.findLastIndex(t => delivered >= t[0]), tier = TIERS[ti], next = TIERS[ti + 1];
+  const tierCard = h('div', { class: 'card hub-tier' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Paliers'), h('span', { class: 'muted', title: 'Commandes livrées, toutes boutiques confondues' }, ic('info', 'xs'))),
+    h('div', { class: 'medal', style: `--c:${tier[2]}` }, ic('check', 'lg'), h('span', {}, tier[1])),
+    h('div', { class: 'row muted', style: 'font-size:12.5px' }, h('span', { class: 'grow' }, `${delivered} livrée${delivered > 1 ? 's' : ''}`), next ? h('span', {}, `${next[0]} → ${next[1]}`) : h('span', {}, 'Palier maximum')),
+    h('div', { class: 'pbar light' }, h('i', { style: `width:${next ? Math.min(100, Math.round(100 * (delivered - tier[0]) / (next[0] - tier[0]))) : 100}%;background:${tier[2]}` })));
+  const views = {
+    home: () => {
+      const amounts = Object.fromEntries(d.sales.map(x => [x.currency, Number(x.amount)]));
+      const n = d.sales.reduce((a, x) => a + x.n, 0);
+      const avg = Object.fromEntries(d.sales.filter(x => x.n).map(x => [x.currency, Math.round(Number(x.amount) / x.n)]));
+      const ins = (k, v, icon) => h('div', { class: 'ins' }, h('div', { class: 'muted row' }, ic(icon, 'xs'), k), h('div', { class: 'v' }, v));
+      return [
+        h('h2', { style: 'font-size:24px;margin:0' }, d.super ? 'Administration WhatAuto' : `Bienvenue ${d.name.split(' ')[0]} 👋`),
+        h('p', { class: 'muted', style: 'margin-top:4px' }, d.super ? 'Toutes les boutiques de la plateforme.' : 'Choisissez la boutique sur laquelle travailler, ou créez-en une nouvelle.'),
+        h('h3', { style: 'margin:22px 0 10px' }, 'Vos ventes'),
+        h('div', { class: 'insights' }, ins('Montant commandé', fmtAmounts(amounts), 'cash'), ins('Commandes', n, 'order'), ins('Panier moyen', fmtAmounts(avg), 'bag')),
+        h('p', { class: 'muted', style: 'font-size:12.5px;margin:6px 0 0' }, 'Toutes boutiques confondues, hors commandes annulées.'),
+        h('div', { class: 'row', style: 'margin:24px 0 10px' }, h('h3', { class: 'grow', style: 'margin:0' }, d.super ? 'Boutiques' : 'Vos boutiques'),
+          h('button', { class: 'btn', onclick: () => d.super ? enterShop({ id: 1 }, 'shops') : newShopForm() }, d.super ? 'Gérer les abonnements' : 'Créer une boutique', ic('plus', 'sm'))),
+        h('div', { class: 'stores' }, d.shops.map(s => {
+          const [k, l] = shopState(s);
+          return h('div', { class: 'store' + (s.open || d.super ? '' : ' closed'), title: s.open || d.super ? 'Ouvrir cette boutique' : '',
+            onclick: () => (s.open || d.super ? enterShop(s) : alert(`L'abonnement de « ${s.name} » est terminé. Contactez WhatAuto pour le renouveler.`)) },
+            h('span', { class: 'sic' }, ic('store')),
+            h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'sn' }, s.name), h('span', { class: 'st ' + k }, l),
+              h('div', { class: 'muted', style: 'font-size:12px;margin-top:4px' }, s.numbers ? `${s.convs} conversation${s.convs > 1 ? 's' : ''}` : 'Numéro WhatsApp à connecter')),
+            ic('arrow', 'sm'));
+        }), d.shops.length ? null : h('p', { class: 'muted' }, 'Aucune boutique pour le moment.')),
+      ];
+    },
+    account: () => {
+      const name = h('input', { value: d.account.name }), wa = h('input', { value: '+' + d.account.whatsapp, type: 'tel' });
+      const cpw = h('input', { type: 'password', autocomplete: 'current-password' }), npw = h('input', { type: 'password', autocomplete: 'new-password' });
+      const msg = h('p', { class: 'err' });
+      return [h('h2', {}, 'Mon compte'), h('p', { class: 'muted' }, `Identifiant de connexion : ${d.account.login} · compte créé le ${new Date(d.account.created_at).toLocaleDateString('fr-FR')}`),
+        h('form', { onsubmit: async e => {
+          e.preventDefault();
+          try { await api('PUT', '/api/admin/hub/account', { name: name.value, whatsapp: wa.value, current_password: cpw.value, password: npw.value });
+            msg.style.color = 'var(--unread)'; msg.textContent = 'Enregistré.' + (npw.value ? ' Vos autres appareils devront se reconnecter.' : ''); cpw.value = npw.value = ''; }
+          catch (x) { msg.style.color = ''; msg.textContent = x.message; }
+        } }, h('div', { class: 'form' }, h('div', {}, h('label', {}, 'Votre nom'), name), h('div', {}, h('label', {}, 'Votre WhatsApp (avec indicatif)'), wa),
+          h('div', {}, h('label', {}, 'Mot de passe actuel (pour le changer)'), cpw), h('div', {}, h('label', {}, 'Nouveau mot de passe (8 caractères minimum)'), npw)),
+          msg, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'))];
+    },
+    subs: () => [h('h2', {}, 'Abonnements'),
+      h('p', { class: 'muted' }, `Un abonnement par boutique. Après la date de fin, ${d.grace} jours de grâce, puis l'IA ne répond plus et l'accès à la boutique est coupé. Pour payer ou renouveler, contactez WhatAuto.`),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Boutique', 'Statut', 'Payé jusqu\'au', 'Prix mensuel'].map(t => h('th', {}, t)))),
+        h('tbody', {}, d.shops.map(s => { const [k, l] = shopState(s); return h('tr', {}, h('td', {}, s.name), h('td', {}, h('span', { class: 'st ' + k }, l)),
+          h('td', {}, s.paid_until ? new Date(s.paid_until + 'T12:00:00').toLocaleDateString('fr-FR') + (s.days_left >= 0 ? ` (${s.days_left} j)` : '') : 'Illimité'),
+          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—')); })))),
+      supportBtn('Renouveler un abonnement')],
+    help: () => [h('h2', {}, 'Assistance'),
+      h('p', {}, "Une question, un problème avec l'IA, un numéro WhatsApp à connecter ou un abonnement à renouveler ? L'équipe WhatAuto vous répond sur WhatsApp."),
+      supportBtn('Écrire à WhatAuto'),
+      h('h3', { style: 'margin-top:22px' }, 'Pour bien démarrer'),
+      h('ol', { class: 'muted', style: 'line-height:1.8' }, h('li', {}, 'Ouvrez votre boutique, puis suivez l\'onglet « Démarrage ».'), h('li', {}, 'Ajoutez vos produits avec photos et prix.'),
+        h('li', {}, 'Demandez la connexion de votre numéro WhatsApp.'), h('li', {}, 'Testez depuis un autre téléphone, puis lancez vos publicités.'))],
+  };
+  function supportBtn(label) {
+    return d.support ? h('a', { class: 'btn primary', style: 'display:inline-flex;text-decoration:none', href: `https://wa.me/${d.support}`, target: '_blank', rel: 'noopener' }, ic('chat', 'sm'), label)
+      : h('p', { class: 'muted' }, 'Contactez l\'équipe WhatAuto qui vous a ouvert votre accès.');
+  }
+  function newShopForm() {
+    const name = h('input', { placeholder: 'ex : Awa Bijoux' }), err = h('p', { class: 'err' });
+    const close = () => modal.remove();
+    const modal = h('div', { class: 'modal', onclick: e => { if (e.target === modal) close(); } }, h('form', { class: 'card', onsubmit: async e => {
+      e.preventDefault();
+      try { const s = await api('POST', '/api/admin/hub/shops', { name: name.value }); close(); enterShop({ ...s, numbers: 0 }, 'setup'); } catch (x) { err.textContent = x.message; }
+    } }, h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, 'Nouvelle boutique'), h('button', { class: 'ib', type: 'button', onclick: close }, ic('x'))),
+      h('p', { class: 'muted' }, `Essai gratuit de ${d.trial_days} jours. Ses produits, réglages, conversations et commandes sont séparés de vos autres boutiques ; il lui faudra son propre numéro WhatsApp.`),
+      h('label', {}, 'Nom de la boutique'), name, err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer la boutique')));
+    document.body.append(modal); name.focus();
+  }
+  root.replaceChildren(h('div', { class: 'hub' },
+    h('header', { class: 'hub-top' }, h('div', { class: 'logo' }, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), h('span', { class: 'grow' }),
+      h('span', { class: 'muted', style: 'font-size:13.5px' }, d.super ? 'Administrateur WhatAuto' : d.name),
+      h('button', { class: 'ibtn', title: 'Déconnexion', onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, ic('logout'))),
+    h('div', { class: 'hub-grid' }, h('div', { class: 'hub-left' }, menu, tierCard), h('div', { class: 'card hub-main' }, views[page]()))));
 }
 
 // ---------- Démarrage : étapes de configuration d'une boutique ----------

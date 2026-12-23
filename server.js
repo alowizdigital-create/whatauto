@@ -174,6 +174,12 @@ async function initDb() {
     ALTER TABLE shops ADD COLUMN IF NOT EXISTS number_request text;
     ALTER TABLE shops ADD COLUMN IF NOT EXISTS number_requested_at timestamptz;
     ALTER TABLE shops ADD COLUMN IF NOT EXISTS signup boolean NOT NULL DEFAULT false;
+    -- Compte commerçant : propriétaire d'une ou plusieurs boutiques (choisies après la connexion, page « Mes boutiques »)
+    CREATE TABLE IF NOT EXISTS accounts (
+      id serial PRIMARY KEY, name text NOT NULL, login text NOT NULL UNIQUE, pass_hash text NOT NULL,
+      whatsapp text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true, session_ver integer NOT NULL DEFAULT 1,
+      created_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS account_id integer REFERENCES accounts(id) ON DELETE SET NULL;
   `);
   const { rowCount: hasCountries } = await db.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'countries'");
   if (!hasCountries) {
@@ -188,6 +194,16 @@ async function initDb() {
     // Données existantes rattachées à la boutique n° 1, puis plus de valeur par défaut : un oubli de boutique échoue au lieu de fuiter
     await db.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS shop_id integer NOT NULL DEFAULT 1 REFERENCES shops(id) ON DELETE CASCADE;
       ALTER TABLE ${t} ALTER COLUMN shop_id DROP DEFAULT`);
+  }
+  // Gérant créé à l'inscription en ligne (avant les comptes) : devient le compte propriétaire de sa boutique
+  const { rows: oldMgrs } = await db.query(`SELECT a.*, s.id AS sid FROM advisors a JOIN shops s ON s.id = a.shop_id
+    WHERE a.role = 'manager' AND s.signup AND s.account_id IS NULL AND a.id = (SELECT min(b.id) FROM advisors b WHERE b.shop_id = s.id AND b.role = 'manager')`);
+  for (const m of oldMgrs) {
+    const { rows: [acc] } = await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp, active) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+      [m.name, m.login, m.pass_hash, m.whatsapp, m.active]);
+    await db.query('UPDATE shops SET account_id = $1 WHERE id = $2', [acc.id, m.sid]);
+    await db.query('DELETE FROM advisors WHERE id = $1', [m.id]);
+    console.log(`Compte commerçant créé pour ${m.login} (boutique ${m.sid})`);
   }
   await db.query(`
     DO $$ BEGIN
@@ -935,6 +951,12 @@ async function checkPassword(pw, stored) {
 async function sessionUser(req) {
   const [v, s] = (cookies(req).sid || '').split('.');
   if (!v || !s || !safeEqual(s, sign(v))) return null;
+  if (v.startsWith('c:')) { // compte commerçant : toutes ses boutiques, la boutique de travail est choisie ensuite
+    const [, id, ver, exp] = v.split(':');
+    if (!(Number(exp) > Date.now())) return null;
+    const { rows: [c] } = await db.query('SELECT id, name FROM accounts WHERE id = $1 AND session_ver = $2 AND active', [id, ver]);
+    return c ? { super: false, owner: true, account: c.id, id: null, name: c.name } : null;
+  }
   if (!v.startsWith('a:')) return Number(v) > Date.now() ? { super: true, owner: true, id: null, name: null } : null;
   const [, id, ver, exp] = v.split(':');
   if (!(Number(exp) > Date.now())) return null;
@@ -943,7 +965,12 @@ async function sessionUser(req) {
      WHERE a.id = $1 AND a.session_ver = $2 AND a.active`, [id, ver]);
   return a && a.open ? { super: false, owner: a.role === 'manager', id: a.id, name: a.name, shopId: a.shop_id } : null;
 }
-// Inscription d'un commerçant : sa boutique (essai gratuit) et son compte de gérant, puis connexion directe
+const loginTaken = async (login, exceptAdvisor = null, exceptAccount = null) =>
+  (await db.query(`SELECT 1 FROM advisors WHERE login = $1 AND id IS DISTINCT FROM $2 UNION ALL SELECT 1 FROM accounts WHERE login = $1 AND id IS DISTINCT FROM $3`,
+    [login, exceptAdvisor, exceptAccount])).rowCount > 0;
+const sessionCookie = (req, v) => `sid=${v}.${sign(v)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`;
+const CLEAR_SHOP = 'shop=; Path=/; SameSite=Strict; Max-Age=0';
+// Inscription d'un commerçant : son compte et sa première boutique (essai gratuit), puis connexion directe
 const signupAttempts = new Map();
 app.post('/api/signup', async (req, res) => {
   try {
@@ -957,10 +984,9 @@ app.post('/api/signup', async (req, res) => {
     const mgr = advisorInput({ name: b.name, login: b.login, password: b.password, whatsapp: b.whatsapp, role: 'manager' }, true);
     if (digits(mgr.whatsapp).length < 8) throw new Error('Votre numéro WhatsApp (avec indicatif) est obligatoire');
     const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
-    const { shop, adv } = await createShop({ name: shopName, paid: d, price: null, notes: `Inscription en ligne — ${mgr.name}, WhatsApp +${mgr.whatsapp}`, active: true }, mgr, true);
-    alertOwner(`🆕 Nouvelle boutique inscrite : « ${shop.name} »\nGérant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
-    const v = `a:${adv.id}:1:${now + 7 * 86400e3}`;
-    res.setHeader('Set-Cookie', `sid=${v}.${sign(v)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`);
+    const { shop, acc } = await createShop({ name: shopName, paid: d, price: null, notes: `Inscription en ligne — ${mgr.name}, WhatsApp +${mgr.whatsapp}`, active: true }, mgr, true);
+    alertOwner(`🆕 Nouvelle boutique inscrite : « ${shop.name} »\nCommerçant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+    res.setHeader('Set-Cookie', [sessionCookie(req, `c:${acc.id}:1:${now + 7 * 86400e3}`), CLEAR_SHOP]);
     res.json({ ok: true, trial_until: d });
   } catch (e) {
     if (!(e instanceof Error) || e.code) console.error('Inscription', e);
@@ -980,9 +1006,14 @@ app.post('/api/login', async (req, res) => {
     const login = String(req.body?.login || '').trim().toLowerCase(), password = String(req.body?.password || '');
     let v = null;
     const exp = now + 7 * 86400e3;
+    let kind = 'advisor';
     if (!login) {
-      if (safeEqual(password, env.ADMIN_PASSWORD)) v = String(exp);
+      if (safeEqual(password, env.ADMIN_PASSWORD)) { v = String(exp); kind = 'super'; }
     } else {
+      const { rows: [acc] } = await db.query('SELECT id, pass_hash, session_ver FROM accounts WHERE login = $1 AND active', [login]);
+      if (acc && await checkPassword(password, acc.pass_hash)) { v = `c:${acc.id}:${acc.session_ver}:${exp}`; kind = 'account'; }
+    }
+    if (login && !v) {
       const { rows: [adv] } = await db.query(
         `SELECT a.id, a.pass_hash, a.session_ver, ${OPEN_SQL('s')} AS open FROM advisors a JOIN shops s ON s.id = a.shop_id
          WHERE a.login = $1 AND a.active`, [login]);
@@ -993,15 +1024,16 @@ app.post('/api/login', async (req, res) => {
     }
     if (!v) return res.status(401).json({ error: login ? 'Identifiant ou mot de passe incorrect' : 'Mot de passe incorrect' });
     loginAttempts.delete(ip);
-    res.setHeader('Set-Cookie', `sid=${v}.${sign(v)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`);
-    res.json({ ok: true });
+    // Compte commerçant et administrateur WhatAuto : arrivée sur « Mes boutiques » (aucune boutique choisie)
+    res.setHeader('Set-Cookie', kind === 'advisor' ? [sessionCookie(req, v)] : [sessionCookie(req, v), CLEAR_SHOP]);
+    res.json({ ok: true, kind });
   } catch (e) {
     console.error('Connexion', e);
     res.status(500).json({ error: 'Connexion impossible, réessayez.' });
   }
 });
 app.post('/api/logout', (_req, res) => {
-  res.setHeader('Set-Cookie', 'sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+  res.setHeader('Set-Cookie', ['sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0', CLEAR_SHOP]);
   res.json({ ok: true });
 });
 
@@ -1011,9 +1043,15 @@ admin.use((req, res, next) => {
     if (!u) return res.status(401).json({ error: 'Non connecté' });
     req.user = u;
     // Administrateur WhatAuto : boutique choisie dans la plateforme (cookie « shop »), n° 1 par défaut
+    const want = Number(cookies(req).shop) || null;
     if (u.super) {
-      const want = Number(cookies(req).shop) || 1;
-      req.shopId = want === 1 || (await db.query('SELECT 1 FROM shops WHERE id = $1', [want])).rowCount ? want : 1;
+      req.chosen = !!want;
+      req.shopId = want === 1 || (want && (await db.query('SELECT 1 FROM shops WHERE id = $1', [want])).rowCount) ? want : 1;
+    } else if (u.account) {
+      // Seulement ses boutiques, et ouvertes (abonnement à jour ou délai de grâce) ; sinon page « Mes boutiques »
+      const ok = want && (await db.query(`SELECT 1 FROM shops s WHERE s.id = $1 AND s.account_id = $2 AND ${OPEN_SQL('s')}`, [want, u.account])).rowCount;
+      req.shopId = ok ? want : null; req.chosen = !!ok;
+      if (!ok && !/^\/(?:me|hub)(?:\/|$)/.test(req.path)) return res.status(409).json({ error: 'Choisissez une boutique', hub: true });
     } else req.shopId = u.shopId;
     next();
   }).catch(next);
@@ -1046,11 +1084,13 @@ const wrap = fn => (req, res) => fn(req, res).catch(e => {
 });
 
 admin.get('/me', wrap(async (req, res) => {
+  const hub = !!(req.user.super || req.user.account);
+  if (hub && !req.chosen) return res.json({ ok: true, hub, chosen: false, super: req.user.super, name: req.user.name });
   const { rows: [shop] } = await db.query(
     `SELECT id, name, paid_until, signup, monthly_price, (paid_until - ${TODAY})::int AS days_left FROM shops WHERE id = $1`, [req.shopId]);
   const shops = req.user.super ? (await db.query('SELECT id, name, active FROM shops ORDER BY id')).rows : [];
   const countries = (await db.query('SELECT code, name, phone_prefix, currency, active FROM countries WHERE shop_id = $1 ORDER BY id', [req.shopId])).rows;
-  res.json({ ok: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries });
+  res.json({ ok: true, hub, chosen: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries });
 }));
 
 // Conseillers (administrateur uniquement). Le mot de passe n'est jamais renvoyé, seulement son empreinte est gardée.
@@ -1067,6 +1107,7 @@ admin.get('/advisors', wrap(async (req, res) => {
   res.json((await db.query(`SELECT ${ADVISOR_COLS}, a.role FROM advisors a WHERE a.shop_id = $1 ORDER BY a.name`, [req.shopId])).rows);
 }));
 async function createAdvisor(a, shopId) {
+  if (await loginTaken(a.login)) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
   return (await db.query('INSERT INTO advisors (name, login, pass_hash, whatsapp, active, role, shop_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
     [a.name, a.login, await hashPassword(a.password), a.whatsapp, a.active, a.role, shopId])).rows[0];
 }
@@ -1075,6 +1116,7 @@ admin.post('/advisors', wrap(async (req, res) => {
 }));
 admin.put('/advisors/:id(\\d+)', wrap(async (req, res) => {
   const a = advisorInput(req.body, false);
+  if (await loginTaken(a.login, Number(req.params.id))) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
   // Nouveau mot de passe ou compte désactivé : les sessions ouvertes sont coupées
   const { rows: [r] } = await db.query(
     `UPDATE advisors SET name = $1, login = $2, whatsapp = $3, active = $4, pass_hash = COALESCE($5, pass_hash), role = $8,
@@ -1500,7 +1542,8 @@ admin.get('/shops', wrap(async (_req, res) => {
       (SELECT count(*)::int FROM numbers n WHERE n.shop_id = s.id AND n.active) AS numbers,
       (SELECT count(*)::int FROM conversations c WHERE c.shop_id = s.id AND c.created_at > now() - interval '30 days') AS convs30,
       (SELECT count(*)::int FROM orders o WHERE o.shop_id = s.id AND o.status <> 'cancelled' AND o.created_at > now() - interval '30 days') AS orders30,
-      (SELECT string_agg(a.name || ' (' || a.login || ')', ', ' ORDER BY a.name) FROM advisors a WHERE a.shop_id = s.id AND a.role = 'manager' AND a.active) AS managers
+      concat_ws(', ', (SELECT c.name || ' (' || c.login || ')' FROM accounts c WHERE c.id = s.account_id),
+        (SELECT string_agg(a.name || ' (' || a.login || ')', ', ' ORDER BY a.name) FROM advisors a WHERE a.shop_id = s.id AND a.role = 'manager' AND a.active)) AS managers
     FROM shops s ORDER BY s.id`)).rows);
 }));
 function shopInput(b) {
@@ -1512,21 +1555,74 @@ function shopInput(b) {
   if (price != null && !(Number.isInteger(price) && price >= 0)) throw new Error('Prix mensuel invalide');
   return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false };
 }
-// Nouvelle boutique avec son premier gérant (accès complet à sa boutique seulement)
+// Nouvelle boutique et son compte commerçant (propriétaire, peut ensuite créer d'autres boutiques)
 async function createShop(sh, mgr, signup = false) {
-  if ((await db.query('SELECT 1 FROM advisors WHERE login = $1', [mgr.login])).rowCount) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
-  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-    [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup]);
+  if (await loginTaken(mgr.login)) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
+  const { rows: [acc] } = await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp) VALUES ($1,$2,$3,$4) RETURNING id',
+    [mgr.name, mgr.login, await hashPassword(mgr.password), mgr.whatsapp]);
+  return { shop: await addShop(sh, acc.id, mgr, signup), acc };
+}
+async function addShop(sh, accountId, owner, signup) {
+  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup, account_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+    [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup, accountId]);
   await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2)", [shop.id, sh.name]);
   await db.query("INSERT INTO countries (shop_id, code, name, phone_prefix, currency) VALUES ($1, 'CM', 'Cameroun', '237', 'FCFA')", [shop.id]); // modifiable dans l'onglet Pays
   // Le WhatsApp du gérant reçoit les alertes de sa boutique
-  if (mgr.whatsapp) await db.query("INSERT INTO contacts (shop_id, country, name, whatsapp) VALUES ($1, 'ALL', $2, $3)", [shop.id, mgr.name, mgr.whatsapp]);
-  const adv = await createAdvisor(mgr, shop.id);
-  return { shop, adv };
+  if (owner.whatsapp) await db.query("INSERT INTO contacts (shop_id, country, name, whatsapp) VALUES ($1, 'ALL', $2, $3)", [shop.id, owner.name, owner.whatsapp]);
+  return shop;
 }
 admin.post('/shops', wrap(async (req, res) => {
   const { shop } = await createShop(shopInput(req.body), advisorInput({ ...(req.body.manager || {}), role: 'manager' }, true));
   res.json(shop);
+}));
+// ---------- « Mes boutiques » : compte commerçant (ses boutiques) et administrateur WhatAuto (toutes) ----------
+const hubOnly = (req, res, next) => (req.user.super || req.user.account ? next() : res.status(403).json({ error: 'Réservé au propriétaire' }));
+admin.get('/hub', hubOnly, wrap(async (req, res) => {
+  const own = req.user.super ? null : req.user.account;
+  const { rows: shops } = await db.query(`SELECT s.id, s.name, s.active, s.paid_until, s.monthly_price, s.signup, s.created_at, ${OPEN_SQL('s')} AS open,
+      (s.paid_until - ${TODAY})::int AS days_left,
+      (SELECT count(*)::int FROM numbers n WHERE n.shop_id = s.id AND n.active) AS numbers,
+      (SELECT count(*)::int FROM conversations c WHERE c.shop_id = s.id) AS convs
+    FROM shops s WHERE $1::int IS NULL OR s.account_id = $1 ORDER BY s.id`, [own]);
+  const ids = shops.map(s => s.id);
+  // Ventes : commandes non annulées, montants par devise (devise du pays de chaque commande)
+  const { rows: sales } = await db.query(`SELECT COALESCE(c.currency, 'FCFA') AS currency, count(*)::int AS n, COALESCE(sum(o.total), 0)::bigint AS amount,
+      count(*) FILTER (WHERE o.status = 'delivered')::int AS delivered
+    FROM orders o LEFT JOIN countries c ON c.shop_id = o.shop_id AND c.code = o.country
+    WHERE o.shop_id = ANY($1) AND o.status <> 'cancelled' GROUP BY 1 ORDER BY 3 DESC`, [ids]);
+  const account = own ? (await db.query('SELECT name, login, whatsapp, created_at FROM accounts WHERE id = $1', [own])).rows[0] : null;
+  res.json({ super: req.user.super, name: req.user.name, account, shops, sales, grace: GRACE_DAYS, trial_days: TRIAL_DAYS,
+    support: digits(env.SUPPORT_WHATSAPP || '') || null });
+}));
+// Nouvelle boutique du commerçant : essai gratuit, configurée ensuite comme la première (onglet Démarrage)
+admin.post('/hub/shops', hubOnly, wrap(async (req, res) => {
+  if (!req.user.account) return res.status(400).json({ error: 'Administrateur WhatAuto : créez les boutiques dans l\'onglet Boutiques' });
+  const name = String(req.body.name || '').trim().slice(0, 80);
+  if (!name) throw new Error('Nom de la boutique obligatoire');
+  const { rows: [{ n }] } = await db.query('SELECT count(*)::int AS n FROM shops WHERE account_id = $1', [req.user.account]);
+  if (n >= 10) throw new Error('10 boutiques maximum par compte. Contactez WhatAuto.');
+  const { rows: [acc] } = await db.query('SELECT name, login, whatsapp FROM accounts WHERE id = $1', [req.user.account]);
+  const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
+  const shop = await addShop({ name, paid: d, price: null, notes: `Créée par ${acc.name} (${acc.login})`, active: true }, req.user.account, acc, true);
+  alertOwner(`🆕 Nouvelle boutique « ${shop.name} » créée par ${acc.name} (${acc.login}).\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+  res.json(shop);
+}));
+// Mon compte : nom, WhatsApp, mot de passe (l'ancien est demandé ; les autres sessions sont alors coupées)
+admin.put('/hub/account', hubOnly, wrap(async (req, res) => {
+  if (!req.user.account) return res.status(400).json({ error: 'Le compte administrateur WhatAuto se règle dans Dokploy (ADMIN_PASSWORD)' });
+  const name = String(req.body.name || '').trim().slice(0, 60), whatsapp = digits(req.body.whatsapp), pw = String(req.body.password || '');
+  if (!name) throw new Error('Nom obligatoire');
+  if (whatsapp.length < 8) throw new Error('Numéro WhatsApp (avec indicatif) obligatoire');
+  const { rows: [acc] } = await db.query('SELECT pass_hash FROM accounts WHERE id = $1', [req.user.account]);
+  if (pw) {
+    if (pw.length < 8) throw new Error('Nouveau mot de passe : 8 caractères minimum');
+    if (!(await checkPassword(String(req.body.current_password || ''), acc.pass_hash))) throw new Error('Mot de passe actuel incorrect');
+  }
+  const { rows: [r] } = await db.query(`UPDATE accounts SET name = $2, whatsapp = $3, pass_hash = COALESCE($4, pass_hash),
+      session_ver = session_ver + CASE WHEN $4::text IS NULL THEN 0 ELSE 1 END WHERE id = $1 RETURNING session_ver`,
+    [req.user.account, name, whatsapp, pw ? await hashPassword(pw) : null]);
+  if (pw) res.setHeader('Set-Cookie', sessionCookie(req, `c:${req.user.account}:${r.session_ver}:${Date.now() + 7 * 86400e3}`)); // cette session reste ouverte
+  res.json({ ok: true });
 }));
 // Message à l'administrateur WhatAuto (contacts d'alerte de la boutique n° 1, depuis son numéro)
 async function alertOwner(text) {
