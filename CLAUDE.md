@@ -12,6 +12,11 @@ Langue de travail avec le propriétaire : **français**.
 - Ne jamais utiliser d'API WhatsApp non officielle (QR code / WhatsApp Web) : risque de bannissement.
 
 ## Architecture
+- **Plusieurs boutiques** (table `shops`, colonne `shop_id` sur numbers, offers, contacts, settings, conversations, orders, knowledge, advisors).
+  La boutique n° 1 est celle d'origine (Bbindala Shop), illimitée. `ADMIN_PASSWORD` = administrateur WhatAuto (toutes les boutiques,
+  boutique affichée choisie par le cookie `shop`) ; gérants (`advisors.role = 'manager'`) = accès complet à leur boutique sauf numéros ;
+  conseillers = leurs conversations. Toute requête d'admin doit filtrer par `req.shopId`.
+- Abonnement : `shops.paid_until` (vide = illimité), rappels WhatsApp 3 jours avant, IA et accès coupés `GRACE_DAYS` (5) jours après.
 - `server.js` : Express + PostgreSQL + SDK Anthropic. Webhook `/webhook` (signature `X-Hub-Signature-256`
   vérifiée avec `APP_SECRET`), API d'admin `/api/admin/*` (cookie de session), interface statique `public/index.html`.
 - Claude (modèle `CLAUDE_MODEL`, par défaut `claude-haiku-5-5`) dispose de deux outils : `create_order` et `request_human`.

@@ -169,8 +169,11 @@ SCHEMAS.advisors = { title: 'Conseillers', hint: "Chaque conseiller se connecte 
     { k: 'login', l: 'Identifiant de connexion', t: 'text', ph: 'ex : awa' },
     { k: 'password', l: 'Mot de passe (8 caractères minimum)', t: 'password', ph: 'en modification : vide = inchangé' },
     { k: 'whatsapp', l: 'WhatsApp pour les alertes (avec indicatif)', t: 'text', ph: 'ex : 237 6XX XX XX XX' },
+    { k: 'role', l: 'Rôle', t: 'select', o: { advisor: 'Conseiller (ses produits seulement)', manager: 'Gérant (accès complet à la boutique)' } },
     { k: 'active', l: 'Actif (décoché = accès coupé)', t: 'checkbox' },
-  ], cols: ['name', 'login', 'whatsapp', 'products', 'active'] };
+  ], cols: ['name', 'login', 'role', 'whatsapp', 'products', 'active'] };
+SCHEMAS.advisors.title = 'Conseillers et gérants';
+SCHEMAS.advisors.hint += " Un gérant voit et règle toute la boutique (sauf les numéros WhatsApp, gérés par WhatAuto).";
 const COL_LABELS = { photos: 'Photos', products: 'Produits gérés', deposit_percent: 'Acompte' };
 const SETTINGS = [
   ['business_name', 'Nom de la boutique', 'text'],
@@ -188,6 +191,8 @@ const SETTINGS = [
 ];
 const TABS = [['orders', 'Commandes'], ['stats', 'Statistiques'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
 const ADVISOR_TABS = ['conversations', 'orders'];
+// Administrateur WhatAuto : boutique affichée, mémorisée dans un cookie lu par le serveur (aussi pour les images)
+const setShop = id => { document.cookie = `shop=${id}; Path=/; SameSite=Strict; Max-Age=31536000`; };
 let me = { owner: true };
 
 // Liens cliquables dans les bulles (texte inséré en nœuds texte : pas d'injection HTML)
@@ -255,7 +260,7 @@ async function api(method, url, body) {
 
 function showLogin() {
   stopPolling(); convState.loaded = false; convState.list = []; convState.openId = null; convState.onUpdate = null;
-  const login = h('input', { type: 'text', placeholder: 'Identifiant (conseillers ; vide = administrateur)', autocomplete: 'username', autocapitalize: 'none' });
+  const login = h('input', { type: 'text', placeholder: 'Identifiant (vide = administrateur WhatAuto)', autocomplete: 'username', autocapitalize: 'none' });
   const pw = h('input', { type: 'password', placeholder: 'Mot de passe', autocomplete: 'current-password' });
   const err = h('p', { class: 'err' });
   const go = async e => { e.preventDefault(); try { await api('POST', '/api/login', { login: login.value.trim(), password: pw.value }); start(); } catch (x) { err.textContent = x.message; } };
@@ -269,8 +274,9 @@ let current = 'orders';
 let goTab = () => {};
 async function start() {
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
-  const tabs = me.owner ? TABS : TABS.filter(([k]) => ADVISOR_TABS.includes(k));
+  const tabs = (me.owner ? TABS : TABS.filter(([k]) => ADVISOR_TABS.includes(k))).concat(me.super ? [['shops', 'Boutiques']] : []);
   if (!me.owner) current = 'conversations';
+  if (!tabs.some(([k]) => k === current)) current = tabs[0][0];
   const nav = h('nav');
   const main = h('main');
   const render = tab => {
@@ -282,14 +288,22 @@ async function start() {
       k === 'knowledge' ? h('span', { class: 'badge navbadge warn', id: 'nav-know', style: 'display:none' }) : null)));
     showPending();
     updateTotals();
-    const view = { stats: statsView, orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
+    const view = { shops: shopsView, stats: statsView, orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
     view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
   };
+  // Changer de boutique (administrateur WhatAuto) : tout est rechargé pour la boutique choisie
+  const shopSel = me.super && me.shops.length > 1 ? h('select', { style: 'width:auto', title: 'Boutique affichée', onchange: e => {
+    setShop(e.target.value); convState.loaded = false; convState.list = []; convState.openId = null; start(); } },
+    me.shops.map(s => h('option', { value: s.id, selected: s.id === me.shop.id }, '🏪 ' + s.name + (s.active ? '' : ' (désactivée)')))) : null;
+  const left = me.shop.days_left;
+  const subBanner = !me.super && me.shop.paid_until && left <= 7 ? h('div', { class: 'banner', style: 'text-align:center' },
+    left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Pensez à le renouveler.`
+      : `⚠️ Abonnement terminé : l'IA ne répond plus à vos clients. Accès coupé dans ${me.grace + left} jour(s). Contactez WhatAuto pour le renouveler.`) : null;
   root.replaceChildren(
-    h('header', {}, h('h1', {}, 'What', h('span', {}, 'Auto')), nav,
-      h('span', { class: 'pill' }, !me.owner ? '👤 ' + me.name : me.ai ? 'IA active · ' + me.model : 'IA inactive (clé API manquante)'),
+    h('header', {}, h('h1', {}, 'What', h('span', {}, 'Auto')), shopSel, nav,
+      h('span', { class: 'pill' }, !me.super ? `👤 ${me.name} · ${me.shop.name}` : me.ai ? 'IA active · ' + me.model : 'IA inactive (clé API manquante)'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, 'Déconnexion')),
-    main);
+    ...[subBanner, main].filter(Boolean));
   goTab = render;
   render(current);
   startPolling();
@@ -328,6 +342,7 @@ function cell(f, v) {
 
 async function crudView(res, main) {
   const sc = SCHEMAS[res];
+  const ro = res === 'numbers' && !me.super; // numéros WhatsApp : gérés par WhatAuto
   const [rows, advisors] = await Promise.all([api('GET', '/api/admin/' + res), res === 'offers' ? api('GET', '/api/admin/advisors') : []]);
   if (res === 'offers') sc.fields.find(f => f.k === 'advisor_id').opts =
     [['', 'Administrateur'], ...advisors.map(a => [String(a.id), a.name + (a.active ? '' : ' (inactif)')])];
@@ -351,7 +366,7 @@ async function crudView(res, main) {
     const list = rows.filter(r => !filter.value || r.country === filter.value || r.country === 'ALL' || (r.countries || []).includes(filter.value));
     tbody.replaceChildren(...list.map(r => h('tr', {},
       sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k]))),
-      h('td', {}, h('div', { class: 'row' },
+      ro ? h('td') : h('td', {}, h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => edit(r) }, 'Modifier'),
         res === 'offers' ? h('button', { class: 'btn', onclick: () => photosEditor(r, box, () => crudView(res, main)) }, '📷 Photos') : null,
         h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer définitivement ?')) { await api('DELETE', `/api/admin/${res}/${r.id}`); crudView(res, main); } } }, 'Supprimer'))))));
@@ -360,8 +375,8 @@ async function crudView(res, main) {
   draw();
   main.replaceChildren(
     h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), res === 'advisors' ? null : h('div', {}, filter), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
-      h('p', { class: 'muted' }, sc.hint),
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), res === 'advisors' ? null : h('div', {}, filter), ro ? null : h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
+      h('p', { class: 'muted' }, ro ? 'Vos numéros WhatsApp sont connectés et gérés par WhatAuto. Contactez WhatAuto pour en ajouter ou en modifier un.' : sc.hint),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, COL_LABELS[k] || sc.fields.find(f => f.k === k)?.l || k)), h('th'))), tbody))),
     box);
 }
@@ -442,6 +457,61 @@ async function ordersView(main) {
               if (!r.sent) alert("Acompte enregistré, mais le message WhatsApp n'a pas pu partir (client silencieux depuis plus de 24 h ?). Prévenez-le par téléphone.");
               ordersView(main); } catch (x) { alert(x.message); e.target.disabled = false; } } }, '✅ Acompte reçu') : null)))
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
+}
+
+// ---------- Boutiques et abonnements (administrateur WhatAuto) ----------
+async function shopsView(main) {
+  const rows = await api('GET', '/api/admin/shops');
+  const box = h('div');
+  const reload = () => shopsView(main);
+  const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR');
+  const sub = s => s.id === 1 ? '♾️ Illimité (votre boutique)' : !s.active ? '⛔ Désactivée'
+    : !s.paid_until ? '♾️ Sans date de fin'
+    : s.days_left >= 0 ? `✅ Payé jusqu'au ${fmtDay(s.paid_until)}${s.days_left <= 3 ? ` ⏰ ${s.days_left} j` : ''}`
+    : s.open ? `⚠️ Terminé le ${fmtDay(s.paid_until)}, coupure dans ${me.grace + s.days_left} j` : `⛔ Coupé (fin le ${fmtDay(s.paid_until)})`;
+  const edit = s => {
+    const err = h('p', { class: 'err' });
+    const f = (k, l, t, v, ph) => h('div', { class: t === 'textarea' ? 'wide' : '' }, h('label', {}, l),
+      t === 'textarea' ? h('textarea', { name: k, value: v ?? '', placeholder: ph || '' }) : h('input', { name: k, type: t, value: v ?? '', placeholder: ph || '', min: t === 'number' ? 0 : null }));
+    const form = h('form', { class: 'card', onsubmit: async e => {
+      e.preventDefault();
+      const el = form.elements;
+      const data = { name: el.name.value, paid_until: el.paid_until?.value || null, monthly_price: el.monthly_price.value === '' ? null : Number(el.monthly_price.value),
+        notes: el.notes.value, active: el.active ? el.active.checked : true };
+      if (!s) data.manager = { name: el.m_name.value, login: el.m_login.value, password: el.m_password.value, whatsapp: el.m_whatsapp.value };
+      try { s ? await api('PUT', '/api/admin/shops/' + s.id, data) : await api('POST', '/api/admin/shops', data); reload(); } catch (x) { err.textContent = x.message; }
+    } },
+      h('h3', {}, s ? 'Modifier « ' + s.name + ' »' : 'Nouvelle boutique'),
+      h('div', { class: 'form' },
+        f('name', 'Nom de la boutique', 'text', s?.name),
+        s?.id === 1 ? null : f('paid_until', "Abonnement payé jusqu'au (vide = sans date de fin)", 'date', s?.paid_until),
+        f('monthly_price', 'Prix mensuel (FCFA)', 'number', s?.monthly_price),
+        s && s.id !== 1 ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'active', checked: s.active }), 'Active (décoché = IA et accès coupés)') : null,
+        f('notes', 'Notes (contact du commerçant, moyen de paiement, numéro Meta…)', 'textarea', s?.notes)),
+      s ? null : [h('h4', { style: 'margin-bottom:0' }, 'Premier gérant (le commerçant)'),
+        h('p', { class: 'muted', style: 'margin:4px 0' }, 'Il se connecte sur cette même adresse avec cet identifiant et ce mot de passe. Il voit et règle seulement sa boutique.'),
+        h('div', { class: 'form' }, f('m_name', 'Nom', 'text'), f('m_login', 'Identifiant', 'text', '', 'ex : boutique-awa'),
+          f('m_password', 'Mot de passe (8 caractères minimum)', 'password'), f('m_whatsapp', 'WhatsApp (avec indicatif)', 'text', '', 'ex : 237 6XX XX XX XX'))],
+      err, h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'), h('button', { class: 'btn', type: 'button', onclick: () => box.replaceChildren() }, 'Annuler')));
+    box.replaceChildren(form); form.scrollIntoView({ behavior: 'smooth' });
+  };
+  main.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Boutiques et abonnements'), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Nouvelle boutique')),
+      h('p', { class: 'muted' }, `Chaque commerçant a sa boutique : ses produits, réglages, conversations, commandes et conseillers, séparés des autres. Quand il vous paie, cliquez « + 1 mois payé ». Il est prévenu sur WhatsApp 3 jours avant la fin (vous aussi). Après la date de fin, ${me.grace} jours de grâce, puis son IA et son accès sont coupés automatiquement. Pour configurer une boutique (numéro, produits, réglages), cliquez « Ouvrir ».`),
+      h('div', { class: 'scroll' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Boutique', 'Abonnement', 'Prix / mois', 'Numéros', 'Conv. 30 j', 'Cmd 30 j', 'Gérants', ''].map(t => h('th', {}, t)))),
+        h('tbody', {}, rows.map(s => h('tr', {},
+          h('td', {}, h('strong', {}, s.name), s.id === me.shop.id ? h('div', { class: 'muted' }, '(affichée)') : null, s.notes ? h('div', { class: 'muted', style: 'white-space:pre-line;font-size:13px' }, s.notes) : null),
+          h('td', {}, sub(s)), h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—'),
+          h('td', {}, s.numbers), h('td', {}, s.convs30), h('td', {}, s.orders30), h('td', {}, s.managers || '—'),
+          h('td', {}, h('div', { class: 'row' },
+            s.id === me.shop.id ? null : h('button', { class: 'btn', onclick: () => { setShop(s.id); convState.loaded = false; convState.list = []; convState.openId = null; current = 'offers'; start(); } }, 'Ouvrir'),
+            s.id === 1 ? null : h('button', { class: 'btn primary', onclick: async () => {
+              if (!confirm(`Paiement reçu de « ${s.name} » ? L'abonnement sera prolongé d'un mois.`)) return;
+              try { await api('POST', `/api/admin/shops/${s.id}/extend`, { months: 1 }); reload(); } catch (x) { alert(x.message); } } }, '+ 1 mois payé'),
+            h('button', { class: 'btn', onclick: () => edit(s) }, 'Modifier'))))))))),
+    box);
 }
 
 // ---------- Statistiques ----------
