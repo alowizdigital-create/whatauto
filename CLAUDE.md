@@ -7,7 +7,9 @@ Langue de travail avec le propriétaire : **français**.
 ## Règles métier
 - Deux stocks séparés, parfois des produits différents selon le pays : catalogue `offers` par pays (`CM` / `CF`).
 - Paiement **à la livraison** dans les deux pays, livraison **gratuite**. Le délai dépend du produit (champ `delivery_delay`).
-- Le pays d'un client est déterminé par le **numéro WhatsApp contacté** (table `numbers`).
+- Pays libres par boutique (table `countries` : code, nom, indicatif, devise ; onglet « Pays »). Le pays du client est deviné
+  par l'indicatif de son numéro parmi les pays de vente du numéro contacté ; sinon `conversations.country_set = false` et l'IA
+  le lui demande (`set_delivery_country`), aucune commande avant. Réglages par pays : `location_XX`, `group_XX`, `deposit_XX`.
 - Phase actuelle : **un seul numéro**, pour valider le fonctionnement avant d'en ajouter (2 ou 3 prévus).
 - Ne jamais utiliser d'API WhatsApp non officielle (QR code / WhatsApp Web) : risque de bannissement.
 

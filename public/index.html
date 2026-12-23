@@ -126,15 +126,34 @@
 <div id="loading"></div>
 <div id="root"></div>
 <script>
-const COUNTRY = { CM: 'Cameroun', CF: 'Centrafrique', ALL: 'Les deux pays' };
+// Pays de la boutique (onglet Pays) : chargés à la connexion
+let COUNTRY = {}, CURRENCY = {}, KCOUNTRY = {};
+const curOf = code => CURRENCY[code] || 'FCFA';
+// Pays courants proposés dans l'onglet Pays (code, nom, indicatif, devise)
+const PRESETS = [['CM', 'Cameroun', '237', 'FCFA'], ['CF', 'Centrafrique', '236', 'FCFA'], ['GA', 'Gabon', '241', 'FCFA'], ['CG', 'Congo-Brazzaville', '242', 'FCFA'],
+  ['TD', 'Tchad', '235', 'FCFA'], ['GQ', 'Guinée équatoriale', '240', 'FCFA'], ['CD', 'RD Congo', '243', 'CDF'], ['CI', "Côte d'Ivoire", '225', 'FCFA'],
+  ['SN', 'Sénégal', '221', 'FCFA'], ['BJ', 'Bénin', '229', 'FCFA'], ['TG', 'Togo', '228', 'FCFA'], ['BF', 'Burkina Faso', '226', 'FCFA'], ['ML', 'Mali', '223', 'FCFA'],
+  ['NE', 'Niger', '227', 'FCFA'], ['GN', 'Guinée', '224', 'GNF'], ['NG', 'Nigeria', '234', 'NGN'], ['GH', 'Ghana', '233', 'GHS'], ['MA', 'Maroc', '212', 'MAD'],
+  ['FR', 'France', '33', 'EUR'], ['BE', 'Belgique', '32', 'EUR'], ['US', 'États-Unis', '1', 'USD'], ['CA', 'Canada', '1', 'CAD']];
+function applyCountries(list) {
+  const act = list.filter(c => c.active);
+  COUNTRY = Object.fromEntries(list.map(c => [c.code, c.name]));
+  CURRENCY = Object.fromEntries(list.map(c => [c.code, c.currency]));
+  const opts = Object.fromEntries(act.map(c => [c.code, c.name]));
+  KCOUNTRY = { ALL: 'Tous les pays', ...opts };
+  SCHEMAS.offers.fields.find(f => f.k === 'country').o = opts;
+  SCHEMAS.numbers.fields.find(f => f.k === 'country').o = opts;
+  SCHEMAS.numbers.fields.find(f => f.k === 'countries').o = opts;
+  SCHEMAS.contacts.fields.find(f => f.k === 'country').o = { ALL: 'Tous les pays', ...opts };
+}
 const STATUS = { deposit: 'Acompte à verser', new: 'Nouvelle', confirmed: 'Confirmée', delivered: 'Livrée', cancelled: 'Annulée' };
 const SCHEMAS = {
   offers: { title: 'Produits en vente', hint: "L'IA lit cette liste en direct : ce qui est « en vente » et en stock est proposé aux clients du pays concerné.",
     fields: [
-      { k: 'country', l: 'Pays', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'country', l: 'Pays', t: 'select', o: {} },
       { k: 'category', l: 'Catégorie (catalogue)', t: 'text', ph: 'ex : Perruques et mèches, Montres et bijoux' },
       { k: 'name', l: 'Nom du produit', t: 'text' },
-      { k: 'price', l: 'Prix (FCFA)', t: 'number' },
+      { k: 'price', l: 'Prix (dans la devise du pays)', t: 'number' },
       { k: 'min_price', l: 'Dernier prix (minimum en négociation)', t: 'number', ph: 'vide = prix ferme, pas de rabais' },
       { k: 'stock', l: 'Stock', t: 'number' },
       { k: 'delivery_delay', l: 'Délai de livraison', t: 'text', ph: 'ex : 24 h, 3 à 5 jours' },
@@ -145,11 +164,11 @@ const SCHEMAS = {
       { k: 'active', l: 'En vente', t: 'checkbox' },
       { k: 'description', l: "Description (caractéristiques, tailles, couleurs, arguments de vente…)", t: 'textarea' },
     ], cols: ['country', 'category', 'name', 'price', 'min_price', 'stock', 'deposit_percent', 'delivery_delay', 'advisor_id', 'photos', 'active'] },
-  numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API. Un numéro peut vendre dans les deux pays : le client reçoit le catalogue de son pays d'après son indicatif (+237 Cameroun, +236 Centrafrique), et l'IA change de catalogue s'il dit être livré dans l'autre pays.",
+  numbers: { title: 'Numéros WhatsApp', hint: "Le « Phone number ID » se trouve dans Meta for Developers → WhatsApp → Configuration de l'API. Un numéro peut vendre dans plusieurs pays : le client reçoit le catalogue de son pays d'après l'indicatif de son numéro. Si son indicatif ne correspond à aucun pays de vente, l'IA lui demande où il veut être livré. Elle change aussi de catalogue s'il dit être livré dans un autre pays.",
     fields: [
       { k: 'label', l: 'Nom interne', t: 'text', ph: 'ex : Douala principal' },
-      { k: 'country', l: 'Pays principal (clients d\'un autre indicatif)', t: 'select', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
-      { k: 'countries', l: 'Pays de vente', t: 'multi', o: { CM: 'Cameroun', CF: 'Centrafrique' } },
+      { k: 'country', l: 'Pays principal (catalogue montré tant que le pays du client est inconnu)', t: 'select', o: {} },
+      { k: 'countries', l: 'Pays de vente', t: 'multi', o: {} },
       { k: 'display_phone', l: 'Numéro affiché', t: 'text', ph: '+237 6…' },
       { k: 'phone_number_id', l: 'Phone number ID (Meta)', t: 'text' },
       { k: 'active', l: 'Actif', t: 'checkbox' },
@@ -157,7 +176,7 @@ const SCHEMAS = {
   contacts: { title: 'Contacts à alerter', hint: "Reçoivent les nouvelles commandes et les clients à reprendre, sur WhatsApp et/ou Telegram. WhatsApp : écrivez au moins une fois par 24 h au numéro du bot depuis ce WhatsApp ; sinon il faut un modèle approuvé (Réglages → Modèle d'alerte).",
     fields: [
       { k: 'name', l: 'Nom', t: 'text' },
-      { k: 'country', l: 'Pays suivi', t: 'select', o: COUNTRY },
+      { k: 'country', l: 'Pays suivi', t: 'select', o: {} },
       { k: 'whatsapp', l: 'WhatsApp (avec indicatif)', t: 'text', ph: 'ex : 237 6XX XX XX XX' },
       { k: 'telegram_chat_id', l: 'Telegram chat ID (facultatif)', t: 'text' },
       { k: 'active', l: 'Actif', t: 'checkbox' },
@@ -174,6 +193,14 @@ SCHEMAS.advisors = { title: 'Conseillers', hint: "Chaque conseiller se connecte 
   ], cols: ['name', 'login', 'role', 'whatsapp', 'products', 'active'] };
 SCHEMAS.advisors.title = 'Conseillers et gérants';
 SCHEMAS.advisors.hint += " Un gérant voit et règle toute la boutique (sauf les numéros WhatsApp, gérés par WhatAuto).";
+SCHEMAS.countries = { title: 'Pays de vente', hint: "Les pays où la boutique livre. L'indicatif sert à reconnaître le pays du client d'après son numéro WhatsApp ; la devise s'affiche avec les prix. Chaque pays a son catalogue (Produits), ses réglages (adresse, groupe, acompte : onglet Réglages) et peut être ajouté aux numéros (Numéros → Pays de vente). Un pays décoché n'est plus proposé.",
+  fields: [
+    { k: 'code', l: 'Code (2 lettres, ne change plus ensuite)', t: 'text', ph: 'ex : GA' },
+    { k: 'name', l: 'Nom', t: 'text', ph: 'ex : Gabon' },
+    { k: 'phone_prefix', l: 'Indicatif téléphonique', t: 'text', ph: 'ex : 241' },
+    { k: 'currency', l: 'Devise', t: 'text', ph: 'ex : FCFA' },
+    { k: 'active', l: 'Actif', t: 'checkbox' },
+  ], cols: ['code', 'name', 'phone_prefix', 'currency', 'active'] };
 const COL_LABELS = { photos: 'Photos', products: 'Produits gérés', deposit_percent: 'Acompte' };
 const SETTINGS = [
   ['business_name', 'Nom de la boutique', 'text'],
@@ -181,15 +208,9 @@ const SETTINGS = [
   ['payment', 'Politique de paiement', 'textarea'],
   ['delivery', 'Politique de livraison', 'textarea'],
   ['rules', 'Règles et interdictions (une par ligne : « Toujours… », « Ne jamais… », garantie, retours, horaires…)', 'textarea', "Exemples :\n- Ne jamais promettre une livraison le jour même.\n- Ne jamais parler des concurrents.\n- Toujours vouvoyer le client.\n- Ne jamais accepter de paiement Mobile Money : uniquement en espèces à la livraison.\n- Si le client demande un produit qui n'est pas au catalogue, ne rien promettre : passer la main."],
-  ['location_CM', 'Localisation au Cameroun (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
-  ['group_CM', 'Groupe / chaîne WhatsApp GÉNÉRAL – Cameroun (pour les produits sans groupe propre ; vide = aucun)', 'text'],
-  ['group_CF', 'Groupe / chaîne WhatsApp GÉNÉRAL – Centrafrique (pour les produits sans groupe propre ; vide = aucun)', 'text'],
-  ['location_CF', 'Localisation en Centrafrique (adresse, repère, horaires, lien Google Maps, retrait possible ou non)', 'textarea'],
-  ['deposit_CM', "Sur commande – Cameroun : comment verser l'acompte (agence de livraison, adresse, numéro Orange Money de l'agence, reçu…)", 'textarea', "ex : Versez l'acompte à l'agence XXX (Akwa, face …) en espèces, ou par Orange Money au 6XX XX XX XX (nom : XXX). L'agence vous remet un reçu et nous informe."],
-  ['deposit_CF', "Sur commande – Centrafrique : comment verser l'acompte", 'textarea'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
-const TABS = [['orders', 'Commandes'], ['stats', 'Statistiques'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
+const TABS = [['orders', 'Commandes'], ['stats', 'Statistiques'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['countries', 'Pays'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
 const ADVISOR_TABS = ['conversations', 'orders'];
 // Administrateur WhatAuto : boutique affichée, mémorisée dans un cookie lu par le serveur (aussi pour les images)
 const setShop = id => { document.cookie = `shop=${id}; Path=/; SameSite=Strict; Max-Age=31536000`; };
@@ -218,7 +239,9 @@ function h(tag, props, ...kids) {
 }
 const root = document.getElementById('root');
 const fmtDate = d => new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-const fmtPrice = n => n == null ? '—' : Number(n).toLocaleString('fr-FR') + ' FCFA';
+const fmtPrice = (n, cur = 'FCFA') => n == null ? '—' : Number(n).toLocaleString('fr-FR') + ' ' + cur;
+// Montants dans plusieurs devises : « 120 000 FCFA + 50 000 NGN »
+const fmtAmounts = a => Object.keys(a || {}).length ? Object.entries(a).map(([c, n]) => fmtPrice(n, c)).join(' + ') : fmtPrice(0);
 
 // Pendant une action (bouton, formulaire, liste déroulante) : élément bloqué et roue jusqu'à la fin
 function busyWrap(el, fn) {
@@ -274,6 +297,7 @@ let current = 'orders';
 let goTab = () => {};
 async function start() {
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
+  applyCountries(me.countries || []);
   const tabs = (me.owner ? TABS : TABS.filter(([k]) => ADVISOR_TABS.includes(k))).concat(me.super ? [['shops', 'Boutiques']] : []);
   if (!me.owner) current = 'conversations';
   if (!tabs.some(([k]) => k === current)) current = tabs[0][0];
@@ -309,14 +333,14 @@ async function start() {
   startPolling();
 }
 
-function field(f, value) {
+function field(f, value, locked) {
   if (f.t === 'multi') return h('div', { class: 'wide' }, h('label', {}, f.l), h('div', { class: 'row' },
-    Object.entries(f.o).map(([v, l]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, value: v, checked: (value || ['CM']).includes(v) }), l))));
+    Object.entries(f.o).map(([v, l]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, value: v, checked: (value || Object.keys(f.o).slice(0, 1)).includes(v) }), l))));
   if (f.t === 'checkbox') return h('label', { class: 'check' }, h('input', { type: 'checkbox', name: f.k, checked: value ?? true }), f.l);
   let input;
   if (f.t === 'select') input = h('select', { name: f.k }, (f.opts || Object.entries(f.o)).map(([v, l]) => h('option', { value: v }, l)));
   else if (f.t === 'textarea') input = h('textarea', { name: f.k, placeholder: f.ph || '' });
-  else input = h('input', { name: f.k, type: f.t, placeholder: f.ph || '', min: f.t === 'number' ? 0 : null });
+  else input = h('input', { name: f.k, type: f.t, placeholder: f.ph || '', min: f.t === 'number' ? 0 : null, readonly: !!locked });
   if (value != null) input.value = value;
   return h('div', { class: f.t === 'textarea' ? 'wide' : '' }, h('label', {}, f.l), input);
 }
@@ -329,13 +353,13 @@ function readForm(form, fields) {
   }
   return out;
 }
-function cell(f, v) {
+function cell(f, v, r = {}) {
   if (!f) return v ?? '';
   if (f.t === 'checkbox') return v ? '✅' : '—';
-  if (f.t === 'multi') return (v || []).map(x => f.o[x] || x).join(' + ');
+  if (f.t === 'multi') return (v || []).map(x => f.o[x] || COUNTRY[x] || x).join(' + ');
   if (f.opts) return f.opts.find(([k]) => k === String(v ?? ''))?.[1] || '';
-  if (f.t === 'select') return f.o[v] || v;
-  if (f.k === 'price' || f.k === 'min_price') return fmtPrice(v);
+  if (f.t === 'select') return f.o[v] || COUNTRY[v] || v;
+  if (f.k === 'price' || f.k === 'min_price') return fmtPrice(v, curOf(r.country));
   if (f.k === 'deposit_percent') return v > 0 ? `Sur commande, ${v} %` : '—';
   return v ?? '';
 }
@@ -348,16 +372,22 @@ async function crudView(res, main) {
     [['', 'Administrateur'], ...advisors.map(a => [String(a.id), a.name + (a.active ? '' : ' (inactif)')])];
   const box = h('div');
   const err = h('p', { class: 'err' });
-  const filter = h('select', { onchange: () => draw() }, h('option', { value: '' }, 'Tous les pays'), h('option', { value: 'CM' }, 'Cameroun'), h('option', { value: 'CF' }, 'Centrafrique'));
+  const filter = h('select', { onchange: () => draw() }, h('option', { value: '' }, 'Tous les pays'), Object.entries(COUNTRY).map(([v, l]) => h('option', { value: v }, l)));
   const tbody = h('tbody');
   const edit = row => {
     const form = h('form', { class: 'card', onsubmit: async e => {
       e.preventDefault();
-      try { const data = readForm(form, sc.fields); row ? await api('PUT', `/api/admin/${res}/${row.id}`, data) : await api('POST', '/api/admin/' + res, data); crudView(res, main); }
+      try { const data = readForm(form, sc.fields); row ? await api('PUT', `/api/admin/${res}/${row.id}`, data) : await api('POST', '/api/admin/' + res, data);
+        if (res === 'countries') applyCountries((me = await api('GET', '/api/admin/me')).countries);
+        crudView(res, main); }
       catch (x) { err.textContent = x.message; }
     } },
       h('h3', {}, row ? 'Modifier' : 'Ajouter'),
-      h('div', { class: 'form' }, sc.fields.map(f => field(f, row ? row[f.k] : null))), err,
+      res === 'countries' && !row ? h('div', {}, h('label', {}, 'Choisir un pays courant (remplit les champs)'),
+        h('select', { onchange: e => { const p = PRESETS.find(x => x[0] === e.target.value); if (!p) return;
+          ['code', 'name', 'phone_prefix', 'currency'].forEach((k, i) => { form.elements[k].value = p[i]; }); } },
+          h('option', { value: '' }, '— autre pays : remplir à la main —'), PRESETS.filter(p => !COUNTRY[p[0]]).map(p => h('option', { value: p[0] }, `${p[1]} (+${p[2]}, ${p[3]})`)))) : null,
+      h('div', { class: 'form' }, sc.fields.map(f => field(f, row ? row[f.k] : null, res === 'countries' && row && f.k === 'code'))), err,
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'), h('button', { class: 'btn', type: 'button', onclick: () => box.replaceChildren() }, 'Annuler')));
     box.replaceChildren(form);
     form.scrollIntoView({ behavior: 'smooth' });
@@ -365,17 +395,20 @@ async function crudView(res, main) {
   const draw = () => {
     const list = rows.filter(r => !filter.value || r.country === filter.value || r.country === 'ALL' || (r.countries || []).includes(filter.value));
     tbody.replaceChildren(...list.map(r => h('tr', {},
-      sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k]))),
+      sc.cols.map(k => h('td', {}, cell(sc.fields.find(f => f.k === k), r[k], r))),
       ro ? h('td') : h('td', {}, h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => edit(r) }, 'Modifier'),
         res === 'offers' ? h('button', { class: 'btn', onclick: () => photosEditor(r, box, () => crudView(res, main)) }, '📷 Photos') : null,
-        h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer définitivement ?')) { await api('DELETE', `/api/admin/${res}/${r.id}`); crudView(res, main); } } }, 'Supprimer'))))));
+        h('button', { class: 'btn danger', onclick: async () => { if (confirm('Supprimer définitivement ?')) {
+          try { await api('DELETE', `/api/admin/${res}/${r.id}`); } catch (x) { alert(x.message); return; }
+          if (res === 'countries') applyCountries((me = await api('GET', '/api/admin/me')).countries);
+          crudView(res, main); } } }, 'Supprimer'))))));
     if (!list.length) tbody.append(h('tr', {}, h('td', { colspan: sc.cols.length + 1, class: 'muted' }, 'Aucun élément pour le moment.')));
   };
   draw();
   main.replaceChildren(
     h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), res === 'advisors' ? null : h('div', {}, filter), ro ? null : h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), ['advisors', 'countries'].includes(res) || Object.keys(COUNTRY).length < 2 ? null : h('div', {}, filter), ro ? null : h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
       h('p', { class: 'muted' }, ro ? 'Vos numéros WhatsApp sont connectés et gérés par WhatAuto. Contactez WhatAuto pour en ajouter ou en modifier un.' : sc.hint),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, COL_LABELS[k] || sc.fields.find(f => f.k === k)?.l || k)), h('th'))), tbody))),
     box);
@@ -445,13 +478,13 @@ async function ordersView(main) {
         h('td', {}, '#' + o.id), h('td', {}, fmtDate(o.created_at)), h('td', {}, COUNTRY[o.country] || o.country),
         h('td', {}, o.customer_name, h('br'), h('span', { class: 'muted' }, o.phone), o.wa_id ? h('div', { class: 'muted' }, 'WA +' + o.wa_id) : null),
         h('td', {}, o.city, h('br'), h('span', { class: 'muted' }, o.address)),
-        h('td', { style: 'white-space:pre-line' }, o.items, o.total != null ? h('div', {}, h('strong', {}, 'Total : ' + fmtPrice(o.total))) : null,
-          o.deposit ? h('div', {}, `💰 Acompte ${fmtPrice(o.deposit)} ${o.deposit_paid_at ? '✅ reçu le ' + fmtDate(o.deposit_paid_at) : '⏳ en attente'} — reste ${fmtPrice((o.total || 0) - o.deposit)} à la livraison`) : null, o.notes ? h('div', { class: 'muted' }, o.notes) : null,
+        h('td', { style: 'white-space:pre-line' }, o.items, o.total != null ? h('div', {}, h('strong', {}, 'Total : ' + fmtPrice(o.total, curOf(o.country)))) : null,
+          o.deposit ? h('div', {}, `💰 Acompte ${fmtPrice(o.deposit, curOf(o.country))} ${o.deposit_paid_at ? '✅ reçu le ' + fmtDate(o.deposit_paid_at) : '⏳ en attente'} — reste ${fmtPrice((o.total || 0) - o.deposit, curOf(o.country))} à la livraison`) : null, o.notes ? h('div', { class: 'muted' }, o.notes) : null,
           me.owner && o.advisors ? h('div', { class: 'muted' }, '👤 ' + o.advisors) : null),
         h('td', {}, h('select', { value: o.status, onchange: async e => { try { await api('PUT', '/api/admin/orders/' + o.id, { status: e.target.value }); } catch (x) { alert(x.message); } } },
           Object.entries(STATUS).map(([v, l]) => h('option', { value: v, selected: v === o.status }, l))),
           o.status === 'deposit' ? h('button', { class: 'btn', style: 'margin-top:6px', onclick: async e => {
-            if (!confirm(`Confirmer que l'agence a reçu l'acompte de ${fmtPrice(o.deposit)} pour la commande #${o.id} ? Le client sera prévenu sur WhatsApp.`)) return;
+            if (!confirm(`Confirmer que l'agence a reçu l'acompte de ${fmtPrice(o.deposit, curOf(o.country))} pour la commande #${o.id} ? Le client sera prévenu sur WhatsApp.`)) return;
             e.target.disabled = true;
             try { const r = await api('POST', `/api/admin/orders/${o.id}/deposit-paid`);
               if (!r.sent) alert("Acompte enregistré, mais le message WhatsApp n'a pas pu partir (client silencieux depuis plus de 24 h ?). Prévenez-le par téléphone.");
@@ -519,10 +552,11 @@ let statsDays = 30;
 async function statsView(main) {
   const d = await api('GET', '/api/admin/stats?days=' + statsDays);
   const pct = (a, b) => b ? Math.round(100 * a / b) + ' %' : '—';
-  const O = s => d.orders[s] || { n: 0, amount: 0 };
+  const O = s => d.orders[s] || { n: 0, amounts: {} };
   const statuses = Object.keys(STATUS);
   const nOrders = statuses.filter(s => s !== 'cancelled').reduce((a, s) => a + O(s).n, 0);
-  const amount = statuses.filter(s => s !== 'cancelled').reduce((a, s) => a + O(s).amount, 0);
+  const amount = {};
+  for (const s of statuses.filter(s => s !== 'cancelled')) for (const [c, n] of Object.entries(O(s).amounts)) amount[c] = (amount[c] || 0) + n;
   const closed = O('delivered').n + O('cancelled').n;
   const tile = (k, v, sub) => h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), sub ? h('div', { class: 's' }, sub) : null);
   // Barres par jour (une seule série par graphique, survol = valeur exacte)
@@ -546,8 +580,8 @@ async function statsView(main) {
     h('div', { class: 'tiles' },
       tile('Nouvelles conversations', d.convs.total, d.convs.ad ? `dont ${d.convs.ad} venues d'une publicité` : null),
       tile('Commandes', nOrders, `${pct(d.convs.converted, d.convs.total)} des conversations commandent`),
-      tile('Montant commandé', fmtPrice(amount), 'hors commandes annulées'),
-      tile('Livré (encaissé)', fmtPrice(O('delivered').amount), `${O('delivered').n} commande(s) livrée(s)`),
+      tile('Montant commandé', fmtAmounts(amount), 'hors commandes annulées'),
+      tile('Livré (encaissé)', fmtAmounts(O('delivered').amounts), `${O('delivered').n} commande(s) livrée(s)`),
       tile('Taux de livraison', pct(O('delivered').n, closed), closed ? `${O('cancelled').n} annulée(s) sur ${closed} terminées` : 'aucune commande terminée'),
       tile('À traiter', O('new').n + O('confirmed').n + O('deposit').n, `${O('new').n} nouvelle(s), ${O('confirmed').n} confirmée(s), ${O('deposit').n} acompte(s) à verser`),
       tile('Réponses de l\'IA', d.msgs.ai, `${d.msgs.client} messages de clients · ${d.msgs.human} réponses humaines`),
@@ -555,11 +589,11 @@ async function statsView(main) {
     chart('Nouvelles conversations par jour', 'convs', 'conversation(s)'),
     chart('Commandes par jour (hors annulées)', 'orders', 'commande(s)'),
     table('Produits les plus commandés', 'Hors commandes annulées.', ['Produit', 'Commandes', 'Quantité', 'Montant'],
-      d.products.map(p => h('tr', {}, h('td', {}, p.name), h('td', {}, p.orders), h('td', {}, p.qty), h('td', {}, fmtPrice(p.amount))))),
+      d.products.map(p => h('tr', {}, h('td', {}, p.name), h('td', {}, p.orders), h('td', {}, p.qty), h('td', {}, fmtPrice(p.amount, p.currency))))),
     table('Publicités', "Texte de la publicité Click-to-WhatsApp qui a amené le client, et combien de ces clients ont commandé.", ['Publicité', 'Conversations', 'Commandes', 'Taux'],
       d.ads.map(a => h('tr', {}, h('td', { title: a.ad }, (t => t.length > 140 ? t.slice(0, 140) + '…' : t)(a.ad.replace(/\*\*/g, ''))), h('td', {}, a.convs), h('td', {}, a.orders), h('td', {}, pct(a.orders, a.convs))))),
     table('Par pays', null, ['Pays', 'Conversations', 'Commandes', 'Montant commandé'],
-      d.countries.map(c => h('tr', {}, h('td', {}, COUNTRY[c.country] || c.country), h('td', {}, c.convs), h('td', {}, c.orders), h('td', {}, fmtPrice(c.amount))))));
+      d.countries.map(c => h('tr', {}, h('td', {}, c.name || c.country), h('td', {}, c.convs), h('td', {}, c.orders), h('td', {}, fmtPrice(c.amount, c.currency))))));
 }
 
 // ---------- Conversations (style messagerie : non lus, notifications, photos) ----------
@@ -649,7 +683,6 @@ function startPolling() { stopPolling(); poll(); pollTimer = setInterval(poll, 5
 function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
 
 // ---------- Connaissances : fiches apprises des réponses du conseiller ----------
-const KCOUNTRY = { ALL: 'Tous les pays', CM: 'Cameroun', CF: 'Centrafrique' };
 async function knowledgeView(main) {
   const rows = await api('GET', '/api/admin/knowledge');
   const pending = rows.filter(k => k.status === 'pending'), ok = rows.filter(k => k.status === 'approved');
@@ -658,7 +691,7 @@ async function knowledgeView(main) {
   const card = (k, editing) => {
     const err = h('p', { class: 'err' });
     if (!editing) return h('div', { class: 'kcard' },
-      h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Q : ' + k.question), h('span', { class: 'pill' }, KCOUNTRY[k.country])),
+      h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Q : ' + k.question), h('span', { class: 'pill' }, KCOUNTRY[k.country] || COUNTRY[k.country] || k.country)),
       h('div', { style: 'white-space:pre-wrap;margin:6px 0' }, 'R : ' + k.answer),
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: e => e.target.closest('.kcard').replaceWith(card(k, true)) }, '✏️ Modifier'),
@@ -774,7 +807,7 @@ async function convView(main) {
             h('img', { src: `/api/admin/photos/${p.id}`, alt: p.name, style: 'cursor:pointer', onclick: async () => {
               if (sending) return; sending = true; err.textContent = 'Envoi de la photo…';
               try {
-                await api('POST', `/api/admin/conversations/${c.id}/product-photo`, { photo_id: p.id, caption: input.value.trim() || `${p.name} — ${fmtPrice(p.price)}` });
+                await api('POST', `/api/admin/conversations/${c.id}/product-photo`, { photo_id: p.id, caption: input.value.trim() || `${p.name} — ${fmtPrice(p.price, curOf(c.country))}` });
                 err.textContent = ''; input.value = ''; shelf.replaceChildren(); await loadMsgs(true);
               } catch (x) { err.textContent = x.message; } finally { sending = false; }
             } }),
@@ -881,15 +914,20 @@ async function convView(main) {
 
 async function settingsView(main) {
   const s = await api('GET', '/api/admin/settings');
+  const fields = [...SETTINGS, ...(me.countries || []).filter(c => c.active).flatMap(c => [
+    ['location_' + c.code, `Localisation – ${c.name} (adresse, repère, horaires, lien Google Maps, retrait possible ou non)`, 'textarea'],
+    ['group_' + c.code, `Groupe / chaîne WhatsApp GÉNÉRAL – ${c.name} (pour les produits sans groupe propre ; vide = aucun)`, 'text'],
+    ['deposit_' + c.code, `Sur commande – ${c.name} : comment verser l'acompte (agence de livraison, adresse, numéro Mobile Money de l'agence, reçu…)`, 'textarea',
+      "ex : Versez l'acompte à l'agence XXX (quartier, repère) en espèces, ou par Mobile Money au XXX (nom : XXX). L'agence vous remet un reçu et nous informe."]])];
   const err = h('p', { class: 'err' });
   const form = h('form', { class: 'card', onsubmit: async e => {
     e.preventDefault();
-    const data = Object.fromEntries(SETTINGS.map(([k]) => [k, form.elements[k].value]));
+    const data = Object.fromEntries(fields.map(([k]) => [k, form.elements[k].value]));
     try { await api('PUT', '/api/admin/settings', data); err.textContent = ''; alert('Réglages enregistrés : l\'IA les utilise dès le prochain message.'); } catch (x) { err.textContent = x.message; }
   } },
     h('h2', {}, 'Réglages de l\'IA'),
     h('p', { class: 'muted' }, 'Ces textes sont transmis à Claude avec le catalogue du pays du client.'),
-    SETTINGS.map(([k, l, t, ph]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, placeholder: ph || '', style: k === 'rules' ? 'min-height:160px' : null, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
+    fields.map(([k, l, t, ph]) => h('div', {}, h('label', {}, l), t === 'textarea' ? h('textarea', { name: k, placeholder: ph || '', style: k === 'rules' ? 'min-height:160px' : null, value: s[k] || '' }) : h('input', { name: k, value: s[k] || '' }))),
     err, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'));
   main.replaceChildren(form);
 }
