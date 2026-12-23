@@ -62,6 +62,46 @@ const SETTING_DEFAULTS = {
 // Langue de la boutique : langue des réponses de l'IA par défaut (elle suit le client s'il écrit dans une autre langue)
 const LANGS = { fr: 'français', en: 'anglais', es: 'espagnol', pt: 'portugais', ar: 'arabe' };
 const langOf = v => (LANGS[v] ? v : 'fr');
+const shopLang = async shopId => langOf((await db.query("SELECT value FROM settings WHERE shop_id = $1 AND key = 'language'", [shopId])).rows[0]?.value);
+// Texte selon la langue : { fr, en, es… } ; l'interface et les alertes de l'équipe n'existent qu'en français et en anglais
+const byLang = (txt, lang) => (typeof txt === 'string' ? txt : txt[lang] ?? (lang === 'fr' ? txt.fr : txt.en ?? txt.fr));
+// Messages fixes envoyés aux clients (hors réponses de l'IA)
+const CLIENT_TEXT = {
+  media: {
+    fr: "Merci ! Pour l'instant je lis les messages écrits et les photos, mais pas les audios ni les vidéos 🙏 Pouvez-vous m'écrire votre question ?",
+    en: "Thank you! For now I can read text messages and photos, but not voice notes or videos 🙏 Could you type your question?",
+    es: "¡Gracias! Por ahora leo mensajes escritos y fotos, pero no audios ni vídeos 🙏 ¿Puede escribirme su pregunta?",
+    pt: "Obrigado! Por enquanto leio mensagens escritas e fotos, mas não áudios nem vídeos 🙏 Pode escrever a sua pergunta?",
+    ar: "شكرًا! حاليًا أقرأ الرسائل المكتوبة والصور فقط، وليس الرسائل الصوتية أو الفيديو 🙏 هل يمكنك كتابة سؤالك؟",
+  },
+  error: {
+    fr: 'Désolé, petit souci technique de notre côté. Un conseiller va vous répondre très vite 🙏',
+    en: 'Sorry, a small technical issue on our side. An advisor will answer you very soon 🙏',
+    es: 'Disculpe, un pequeño problema técnico de nuestra parte. Un asesor le responderá muy pronto 🙏',
+    pt: 'Desculpe, um pequeno problema técnico do nosso lado. Um consultor vai responder-lhe muito em breve 🙏',
+    ar: 'عذرًا، لدينا مشكلة تقنية بسيطة. سيرد عليك أحد المستشارين قريبًا جدًا 🙏',
+  },
+  handoff: {
+    fr: 'Merci pour votre message ! Un conseiller va vous répondre très vite 🙏',
+    en: 'Thank you for your message! An advisor will answer you very soon 🙏',
+    es: '¡Gracias por su mensaje! Un asesor le responderá muy pronto 🙏',
+    pt: 'Obrigado pela sua mensagem! Um consultor vai responder-lhe muito em breve 🙏',
+    ar: 'شكرًا على رسالتك! سيرد عليك أحد المستشارين قريبًا جدًا 🙏',
+  },
+  deposit: (id, dep, rest) => ({
+    fr: `✅ Acompte reçu pour votre commande #${id} (${dep}). Merci ! La fabrication est lancée. Il restera ${rest} à payer à la livraison. Nous vous prévenons dès que c'est prêt.`,
+    en: `✅ Deposit received for your order #${id} (${dep}). Thank you! Production has started. ${rest} will remain to be paid on delivery. We will let you know as soon as it is ready.`,
+    es: `✅ Anticipo recibido para su pedido n.º ${id} (${dep}). ¡Gracias! La fabricación ha comenzado. Quedarán ${rest} por pagar en la entrega. Le avisaremos en cuanto esté listo.`,
+    pt: `✅ Sinal recebido para a sua encomenda n.º ${id} (${dep}). Obrigado! A produção começou. Faltarão ${rest} a pagar na entrega. Avisamos assim que estiver pronto.`,
+    ar: `✅ تم استلام العربون لطلبك رقم ${id} (${dep}). شكرًا! بدأ التصنيع. يتبقى ${rest} للدفع عند التسليم. سنُعلمك فور جاهزيته.`,
+  }),
+};
+// Réglages par défaut d'une boutique en anglais (ou espagnol, portugais, arabe : instructions lues par l'IA, affichées en anglais)
+const SETTING_DEFAULTS_EN = {
+  tone: 'Warm, professional and reassuring. Short sentences suited to WhatsApp, a few emojis in moderation.',
+  payment: 'Payment on delivery only (cash).',
+  delivery: 'Free delivery. The delivery time depends on the product: use the time given in the catalogue.',
+};
 
 // ---------- Base de données ----------
 async function initDb() {
@@ -184,6 +224,7 @@ async function initDb() {
       whatsapp text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true, session_ver integer NOT NULL DEFAULT 1,
       created_at timestamptz NOT NULL DEFAULT now());
     ALTER TABLE shops ADD COLUMN IF NOT EXISTS account_id integer REFERENCES accounts(id) ON DELETE SET NULL;
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS language text NOT NULL DEFAULT 'fr';
   `);
   const { rowCount: hasCountries } = await db.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'countries'");
   if (!hasCountries) {
@@ -360,6 +401,7 @@ const digits = v => String(v || '').replace(/\D/g, '').replace(/^00/, '');
 // advisorIds : conseillers des produits concernés, prévenus en plus des contacts généraux (sauf general = false).
 // num.country vide : contacts de tous les pays de la boutique.
 async function alertStaff(num, text, advisorIds = [], { general = true } = {}) {
+  if (typeof text !== 'string') text = byLang(text, await shopLang(num.shop_id));
   const { rows: all } = await db.query(
     `SELECT telegram_chat_id, whatsapp FROM contacts WHERE $3 AND active AND shop_id = $4 AND ($1::text IS NULL OR country = $1 OR country = 'ALL')
      UNION ALL SELECT '', whatsapp FROM advisors WHERE active AND shop_id = $4 AND id = ANY($2::int[])`,
@@ -457,9 +499,11 @@ async function alertWaiting(num, conv, text) {
   const now = Date.now();
   if ((lastWaitingAlert.get(conv.id) || 0) > now - 10 * 60e3) return;
   lastWaitingAlert.set(conv.id, now);
-  await alertStaff(num,
-    `💬 Client en attente d'un conseiller (${cname(num.cmap, num.country)} – ${num.label})\n` +
-    `+${conv.wa_id} ${conv.customer_name}\nDernier message : ${text.slice(0, 300)}`, [conv.advisor_id]);
+  const where = `${cname(num.cmap, num.country)} – ${num.label}`, who = `+${conv.wa_id} ${conv.customer_name}`, last = text.slice(0, 300);
+  await alertStaff(num, {
+    fr: `💬 Client en attente d'un conseiller (${where})\n${who}\nDernier message : ${last}`,
+    en: `💬 Customer waiting for an advisor (${where})\n${who}\nLast message: ${last}`,
+  }, [conv.advisor_id]);
 }
 
 // ---------- Claude ----------
@@ -636,12 +680,16 @@ async function runTool(use, num, conv) {
        deposit || null, deposit ? 'deposit' : 'new', JSON.stringify(lineData), num.shop_id]);
     // Commande à plusieurs conseillers : chacun voit la commande, la conversation reste à l'un d'eux
     if (!managers.includes(conv.advisor_id ?? null)) await assignAdvisor(conv, advisorIds[0]);
-    await alertStaff(num,
-      `🛒 Nouvelle commande #${o.id} (${cname(num.cmap, num.country)} – ${num.label})\n` +
-      `À appeler : ${phone}${i.customer_name || conv.customer_name ? ` (${i.customer_name || conv.customer_name})` : ''}\n` +
-      `Livraison : ${[i.city, i.address].filter(Boolean).join(' – ')}\nArticles : ${items}\nTotal : ${M(total)}` +
-      (deposit ? `\n💰 SUR COMMANDE : acompte ${M(deposit)} à verser à l'agence avant fabrication, reste ${M(total - deposit)} à la livraison. Quand l'agence confirme : Commandes → « Acompte reçu ».` : `\nTotal à encaisser : ${M(total)}`) +
-      `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`, advisorIds);
+    const where = `${cname(num.cmap, num.country)} – ${num.label}`, cn = i.customer_name || conv.customer_name;
+    const addr = [i.city, i.address].filter(Boolean).join(' – ');
+    await alertStaff(num, {
+      fr: `🛒 Nouvelle commande #${o.id} (${where})\nÀ appeler : ${phone}${cn ? ` (${cn})` : ''}\nLivraison : ${addr}\nArticles : ${items}\nTotal : ${M(total)}` +
+        (deposit ? `\n💰 SUR COMMANDE : acompte ${M(deposit)} à verser à l'agence avant fabrication, reste ${M(total - deposit)} à la livraison. Quand l'agence confirme : Commandes → « Acompte reçu ».` : `\nTotal à encaisser : ${M(total)}`) +
+        `${i.notes ? `\nNotes : ${i.notes}` : ''}\nWhatsApp : +${conv.wa_id}`,
+      en: `🛒 New order #${o.id} (${where})\nCall: ${phone}${cn ? ` (${cn})` : ''}\nDelivery: ${addr}\nItems: ${items}\nTotal: ${M(total)}` +
+        (deposit ? `\n💰 MADE TO ORDER: deposit ${M(deposit)} to pay at the agency before production, ${M(total - deposit)} left on delivery. When the agency confirms: Orders → “Deposit received”.` : `\nTo collect: ${M(total)}`) +
+        `${i.notes ? `\nNotes: ${i.notes}` : ''}\nWhatsApp: +${conv.wa_id}`,
+    }, advisorIds);
     // Groupe du type de produit commandé (au plus 2), sinon groupe général du pays
     const ordered = [...new Set(lines.map(l => offs.find(x => x.id === Number(l.product_ref))?.group_link).filter(Boolean))].slice(0, 2);
     const groups = ordered.length ? ordered : [(await getSettings(num.shop_id))['group_' + num.country]].filter(Boolean);
@@ -685,10 +733,11 @@ async function runTool(use, num, conv) {
     const { rows: [o] } = Number.isInteger(i.order_ref)
       ? await db.query('SELECT id, deposit, advisor_ids FROM orders WHERE id = $1 AND conversation_id = $2', [i.order_ref, conv.id])
       : await db.query("SELECT id, deposit, advisor_ids FROM orders WHERE conversation_id = $1 AND status = 'deposit' ORDER BY id DESC LIMIT 1", [conv.id]);
-    await alertStaff(num,
-      `💰 Client qui dit avoir versé l'acompte${o ? ` — commande #${o.id}${o.deposit ? ` (${M(o.deposit)})` : ''}` : ''}\n` +
-      `+${conv.wa_id} ${conv.customer_name}\nMessage : ${String(i.note || '—').slice(0, 300)}\nVérifiez avec l'agence puis Commandes → « Acompte reçu ».`,
-      o ? o.advisor_ids : [conv.advisor_id]);
+    const amt = o?.deposit ? ` (${M(o.deposit)})` : '', who = `+${conv.wa_id} ${conv.customer_name}`, note = String(i.note || '—').slice(0, 300);
+    await alertStaff(num, {
+      fr: `💰 Client qui dit avoir versé l'acompte${o ? ` — commande #${o.id}${amt}` : ''}\n${who}\nMessage : ${note}\nVérifiez avec l'agence puis Commandes → « Acompte reçu ».`,
+      en: `💰 Customer says they paid the deposit${o ? ` — order #${o.id}${amt}` : ''}\n${who}\nMessage: ${note}\nCheck with the agency, then Orders → “Deposit received”.`,
+    }, o ? o.advisor_ids : [conv.advisor_id]);
     return "L'équipe est prévenue et va vérifier auprès de l'agence. Dis au client qu'on lui confirme dès que c'est vérifié ; ne confirme pas le paiement toi-même.";
   }
   if (use.name === 'request_human') {
@@ -697,9 +746,11 @@ async function runTool(use, num, conv) {
       if (managers.length) await assignAdvisor(conv, managers[0]); // produit sans conseiller : administrateur
     }
     await setHuman(conv.id, true, String(i.reason || '').slice(0, 300) || null);
-    await alertStaff(num,
-      `🙋 Client à reprendre (${cname(num.cmap, num.country)} – ${num.label})\n` +
-      `+${conv.wa_id} ${conv.customer_name}\nRaison : ${i.reason || '—'}`, [conv.advisor_id]);
+    const where = `${cname(num.cmap, num.country)} – ${num.label}`, who = `+${conv.wa_id} ${conv.customer_name}`;
+    await alertStaff(num, {
+      fr: `🙋 Client à reprendre (${where})\n${who}\nRaison : ${i.reason || '—'}`,
+      en: `🙋 Customer to take over (${where})\n${who}\nReason: ${i.reason || '—'}`,
+    }, [conv.advisor_id]);
     return 'Conversation transférée à un conseiller.';
   }
   return 'Outil inconnu.';
@@ -868,7 +919,7 @@ async function handleMessage(number, m, name) {
   if (conv.human_mode) { await alertWaiting(num, conv, stored); return; }
   if (!rateOk(`${num.id}:${m.from}`)) return;
   if (!text) {
-    await reply(num, conv, "Merci ! Pour l'instant je lis les messages écrits et les photos, mais pas les audios ni les vidéos 🙏 Pouvez-vous m'écrire votre question ?");
+    await reply(num, conv, CLIENT_TEXT.media[await shopLang(num.shop_id)]);
     return;
   }
   if (!anthropic) { console.error('ANTHROPIC_API_KEY manquante : pas de réponse automatique'); return; }
@@ -879,14 +930,16 @@ async function handleMessage(number, m, name) {
   } catch (e) {
     console.error('Erreur Claude', e);
     await setHuman(conv.id, true, 'Erreur technique de l\'IA');
-    await alertStaff(num, `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`, [conv.advisor_id]);
-    out = 'Désolé, petit souci technique de notre côté. Un conseiller va vous répondre très vite 🙏';
+    await alertStaff(num, { fr: `⚠️ Erreur IA – client +${conv.wa_id} transféré en mode humain (${num.label}).`,
+      en: `⚠️ AI error – customer +${conv.wa_id} switched to human mode (${num.label}).` }, [conv.advisor_id]);
+    out = CLIENT_TEXT.error[await shopLang(num.shop_id)];
   }
   if (!out) {
     // Réponse vide : ne jamais laisser le client sans nouvelles
     await setHuman(conv.id, true, 'L\'IA n\'a pas su répondre');
-    await alertStaff(num, `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`, [conv.advisor_id]);
-    out = 'Merci pour votre message ! Un conseiller va vous répondre très vite 🙏';
+    await alertStaff(num, { fr: `⚠️ L'IA n'a pas su répondre – client +${conv.wa_id} transféré en mode humain (${num.label}).`,
+      en: `⚠️ The AI could not answer – customer +${conv.wa_id} switched to human mode (${num.label}).` }, [conv.advisor_id]);
+    out = CLIENT_TEXT.handoff[await shopLang(num.shop_id)];
   }
   await reply(num, conv, out);
 }
@@ -983,11 +1036,11 @@ app.post('/api/signup', async (req, res) => {
     if (a && a.reset > now && a.n >= 3) return res.status(429).json({ error: 'Trop d\'inscriptions depuis cette connexion, réessayez plus tard.' });
     signupAttempts.set(ip, a && a.reset > now ? { ...a, n: a.n + 1 } : { n: 1, reset: now + 3600e3 });
     const b = req.body || {};
-    const mgr = advisorInput({ name: b.name, login: b.login, password: b.password, whatsapp: b.whatsapp, role: 'manager' }, true);
-    if (digits(mgr.whatsapp).length < 8) throw new Error('Votre numéro WhatsApp (avec indicatif) est obligatoire');
+    const login = String(b.login || '').trim().toLowerCase();
+    const mgr = advisorInput({ name: login, login, password: b.password, whatsapp: '', role: 'manager' }, true);
     // Le compte d'abord ; la boutique (nom + langue) est créée à l'étape suivante, depuis « Mes boutiques »
-    const acc = await createAccount(mgr);
-    alertOwner(`🆕 Nouveau compte commerçant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}`);
+    const acc = await createAccount(mgr, b.language);
+    alertOwner(`🆕 Nouveau compte commerçant : ${mgr.login}`);
     res.setHeader('Set-Cookie', [sessionCookie(req, `c:${acc.id}:1:${now + 7 * 86400e3}`), CLEAR_SHOP]);
     res.json({ ok: true });
   } catch (e) {
@@ -1092,7 +1145,8 @@ admin.get('/me', wrap(async (req, res) => {
     `SELECT id, name, paid_until, signup, monthly_price, (paid_until - ${TODAY})::int AS days_left FROM shops WHERE id = $1`, [req.shopId]);
   const shops = req.user.super ? (await db.query('SELECT id, name, active FROM shops ORDER BY id')).rows : [];
   const countries = (await db.query('SELECT code, name, phone_prefix, currency, active FROM countries WHERE shop_id = $1 ORDER BY id', [req.shopId])).rows;
-  res.json({ ok: true, hub, chosen: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries });
+  res.json({ ok: true, hub, chosen: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries,
+    language: await shopLang(req.shopId) });
 }));
 
 // Conseillers (administrateur uniquement). Le mot de passe n'est jamais renvoyé, seulement son empreinte est gardée.
@@ -1141,7 +1195,8 @@ admin.put('/conversations/:id(\\d+)/advisor', wrap(async (req, res) => {
   const changed = (c.advisor_id ?? null) !== id;
   await assignAdvisor(c, id);
   if (id && changed) {
-    alertStaff(c, `📌 Client confié par l'administrateur (${cname(await shopCountries(req.shopId), c.country)} – ${c.label})\n+${c.wa_id} ${c.customer_name}`, [id], { general: false })
+    const where = `${cname(await shopCountries(req.shopId), c.country)} – ${c.label}`;
+    alertStaff(c, { fr: `📌 Client qui vous est confié (${where})\n+${c.wa_id} ${c.customer_name}`, en: `📌 Customer assigned to you (${where})\n+${c.wa_id} ${c.customer_name}` }, [id], { general: false })
       .catch(e => console.error('Alerte conseiller', e.message));
   }
   res.json({ ok: true });
@@ -1373,8 +1428,7 @@ admin.post('/orders/:id(\\d+)/deposit-paid', wrap(async (req, res) => {
     try {
       const M = n => money(n, cur(cmapD, o.country));
       await reply({ phone_number_id: conv.phone_number_id }, conv,
-        `✅ Acompte reçu pour votre commande #${o.id} (${M(o.deposit)}). Merci ! La fabrication est lancée. ` +
-        `Il restera ${M((o.total || 0) - (o.deposit || 0))} à payer à la livraison. Nous vous prévenons dès que c'est prêt.`, 'human', req.user.name);
+        CLIENT_TEXT.deposit(o.id, M(o.deposit), M((o.total || 0) - (o.deposit || 0)))[await shopLang(req.shopId)], 'human', req.user.name);
       sent = true;
     } catch (e) { console.error('Acompte : message client', e.message); }
   }
@@ -1559,10 +1613,10 @@ function shopInput(b) {
   return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false, language: langOf(b.language) };
 }
 // Nouvelle boutique et son compte commerçant (propriétaire, peut ensuite créer d'autres boutiques)
-async function createAccount(mgr) {
+async function createAccount(mgr, language = 'fr') {
   if (await loginTaken(mgr.login)) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
-  return (await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp) VALUES ($1,$2,$3,$4) RETURNING id',
-    [mgr.name, mgr.login, await hashPassword(mgr.password), mgr.whatsapp])).rows[0];
+  return (await db.query('INSERT INTO accounts (name, login, pass_hash, whatsapp, language) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+    [mgr.name, mgr.login, await hashPassword(mgr.password), mgr.whatsapp, langOf(language)])).rows[0];
 }
 async function createShop(sh, mgr, signup = false) {
   const acc = await createAccount(mgr);
@@ -1571,8 +1625,10 @@ async function createShop(sh, mgr, signup = false) {
 async function addShop(sh, accountId, owner, signup) {
   const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup, account_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
     [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup, accountId]);
-  await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2), ($1, 'language', $3)", [shop.id, sh.name, langOf(sh.language)]);
-  await db.query("INSERT INTO countries (shop_id, code, name, phone_prefix, currency) VALUES ($1, 'CM', 'Cameroun', '237', 'FCFA')", [shop.id]); // modifiable dans l'onglet Pays
+  const lang = langOf(sh.language), fr = lang === 'fr';
+  await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2), ($1, 'language', $3)", [shop.id, sh.name, lang]);
+  if (!fr) for (const [k, v] of Object.entries(SETTING_DEFAULTS_EN)) await db.query('INSERT INTO settings (shop_id, key, value) VALUES ($1,$2,$3)', [shop.id, k, v]);
+  await db.query("INSERT INTO countries (shop_id, code, name, phone_prefix, currency) VALUES ($1, 'CM', $2, '237', 'FCFA')", [shop.id, fr ? 'Cameroun' : 'Cameroon']); // modifiable dans l'onglet Pays
   // Le WhatsApp du gérant reçoit les alertes de sa boutique
   if (owner.whatsapp) await db.query("INSERT INTO contacts (shop_id, country, name, whatsapp) VALUES ($1, 'ALL', $2, $3)", [shop.id, owner.name, owner.whatsapp]);
   return shop;
@@ -1596,7 +1652,7 @@ admin.get('/hub', hubOnly, wrap(async (req, res) => {
       count(*) FILTER (WHERE o.status = 'delivered')::int AS delivered
     FROM orders o LEFT JOIN countries c ON c.shop_id = o.shop_id AND c.code = o.country
     WHERE o.shop_id = ANY($1) AND o.status <> 'cancelled' GROUP BY 1 ORDER BY 3 DESC`, [ids]);
-  const account = own ? (await db.query('SELECT name, login, whatsapp, created_at FROM accounts WHERE id = $1', [own])).rows[0] : null;
+  const account = own ? (await db.query('SELECT name, login, whatsapp, created_at, language FROM accounts WHERE id = $1', [own])).rows[0] : null;
   res.json({ super: req.user.super, name: req.user.name, account, shops, sales, grace: GRACE_DAYS, trial_days: TRIAL_DAYS,
     support: digits(env.SUPPORT_WHATSAPP || '') || null });
 }));
@@ -1610,7 +1666,9 @@ admin.post('/hub/shops', hubOnly, wrap(async (req, res) => {
   const { rows: [acc] } = await db.query('SELECT name, login, whatsapp FROM accounts WHERE id = $1', [req.user.account]);
   const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
   const shop = await addShop({ name, paid: d, price: null, notes: `Créée par ${acc.name} (${acc.login})`, active: true, language: langOf(req.body.language) }, req.user.account, acc, true);
-  alertOwner(`🆕 Nouvelle boutique « ${shop.name} » (${LANGS[langOf(req.body.language)]}) créée par ${acc.name} (${acc.login}) · WhatsApp +${acc.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+  // Première boutique : l'interface du compte prend sa langue
+  if (n === 0) await db.query('UPDATE accounts SET language = $2 WHERE id = $1', [req.user.account, langOf(req.body.language)]);
+  alertOwner(`🆕 Nouvelle boutique « ${shop.name} » (${LANGS[langOf(req.body.language)]}) créée par ${acc.name} (${acc.login})${acc.whatsapp ? ` · WhatsApp +${acc.whatsapp}` : ''}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
   res.json(shop);
 }));
 // Mon compte : nom, WhatsApp, mot de passe (l'ancien est demandé ; les autres sessions sont alors coupées)
@@ -1618,7 +1676,7 @@ admin.put('/hub/account', hubOnly, wrap(async (req, res) => {
   if (!req.user.account) return res.status(400).json({ error: 'Le compte administrateur WhatAuto se règle dans Dokploy (ADMIN_PASSWORD)' });
   const name = String(req.body.name || '').trim().slice(0, 60), whatsapp = digits(req.body.whatsapp), pw = String(req.body.password || '');
   if (!name) throw new Error('Nom obligatoire');
-  if (whatsapp.length < 8) throw new Error('Numéro WhatsApp (avec indicatif) obligatoire');
+  if (whatsapp && whatsapp.length < 8) throw new Error('Numéro WhatsApp (avec indicatif) obligatoire');
   const { rows: [acc] } = await db.query('SELECT pass_hash FROM accounts WHERE id = $1', [req.user.account]);
   if (pw) {
     if (pw.length < 8) throw new Error('Nouveau mot de passe : 8 caractères minimum');
@@ -1628,6 +1686,10 @@ admin.put('/hub/account', hubOnly, wrap(async (req, res) => {
       session_ver = session_ver + CASE WHEN $4::text IS NULL THEN 0 ELSE 1 END WHERE id = $1 RETURNING session_ver`,
     [req.user.account, name, whatsapp, pw ? await hashPassword(pw) : null]);
   if (pw) res.setHeader('Set-Cookie', sessionCookie(req, `c:${req.user.account}:${r.session_ver}:${Date.now() + 7 * 86400e3}`)); // cette session reste ouverte
+  res.json({ ok: true });
+}));
+admin.put('/hub/language', hubOnly, wrap(async (req, res) => {
+  if (req.user.account) await db.query('UPDATE accounts SET language = $2 WHERE id = $1', [req.user.account, langOf(req.body.language)]);
   res.json({ ok: true });
 }));
 // Message à l'administrateur WhatAuto (contacts d'alerte de la boutique n° 1, depuis son numéro)
@@ -1686,9 +1748,16 @@ async function subscriptionReminders() {
      FROM shops s WHERE s.id <> 1 AND s.active AND s.paid_until IS NOT NULL
        AND s.paid_until - ${TODAY} BETWEEN -${GRACE_DAYS} AND 3 AND (s.reminded_on IS NULL OR s.reminded_on < ${TODAY})`);
   for (const s of rows) {
-    const msg = s.days_left > 0 ? `⏰ Votre abonnement WhatAuto se termine le ${s.fin} (dans ${s.days_left} jour${s.days_left > 1 ? 's' : ''}). Pensez à le renouveler pour que l'IA continue de répondre à vos clients.`
-      : s.days_left === 0 ? `⏰ Votre abonnement WhatAuto se termine aujourd'hui (${s.fin}). Renouvelez-le pour que l'IA continue de répondre à vos clients.`
-      : `⚠️ Votre abonnement WhatAuto est terminé depuis le ${s.fin}. L'IA et la plateforme seront coupées le ${s.coupure} s'il n'est pas renouvelé.`;
+    const pl = s.days_left > 1 ? 's' : '';
+    const msg = s.days_left > 0 ? {
+        fr: `⏰ Votre abonnement WhatAuto se termine le ${s.fin} (dans ${s.days_left} jour${pl}). Pensez à le renouveler pour que l'IA continue de répondre à vos clients.`,
+        en: `⏰ Your WhatAuto subscription ends on ${s.fin} (in ${s.days_left} day${pl}). Remember to renew it so the AI keeps answering your customers.` }
+      : s.days_left === 0 ? {
+        fr: `⏰ Votre abonnement WhatAuto se termine aujourd'hui (${s.fin}). Renouvelez-le pour que l'IA continue de répondre à vos clients.`,
+        en: `⏰ Your WhatAuto subscription ends today (${s.fin}). Renew it so the AI keeps answering your customers.` }
+      : {
+        fr: `⚠️ Votre abonnement WhatAuto est terminé depuis le ${s.fin}. L'IA et la plateforme seront coupées le ${s.coupure} s'il n'est pas renouvelé.`,
+        en: `⚠️ Your WhatAuto subscription ended on ${s.fin}. The AI and the platform will be cut off on ${s.coupure} unless it is renewed.` };
     const first = async shopId => (await db.query('SELECT * FROM numbers WHERE shop_id = $1 AND active ORDER BY id LIMIT 1', [shopId])).rows[0];
     const [num, own] = await Promise.all([first(s.id), first(1)]);
     if (num) await alertStaff({ ...num, country: null }, msg).catch(e => console.error('Rappel abonnement', e.message));
@@ -1704,7 +1773,7 @@ setInterval(() => subscriptionReminders().catch(e => console.error('Rappels', e)
 app.use('/api/admin', admin);
 // La page d'admin est toujours revérifiée : après un déploiement, le navigateur charge la nouvelle version
 app.use(express.static(new URL('./public', import.meta.url).pathname, {
-  setHeaders: (res, path) => { if (/\.html$|sw\.js$/.test(path)) res.setHeader('Cache-Control', 'no-cache'); },
+  setHeaders: (res, path) => { if (/\.html$|\.js$/.test(path)) res.setHeader('Cache-Control', 'no-cache'); },
 }));
 
 await initDb();

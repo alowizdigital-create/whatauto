@@ -245,6 +245,8 @@
   .first-shop { max-width:470px; margin:6vh auto; padding:0 14px; display:flex; flex-direction:column; gap:16px; }
   .first-shop .mav, .hub-menu .mav { width:34px; height:34px; border-radius:50%; background:var(--bg); display:grid; place-items:center; color:var(--muted); }
   .hub-menu a[href] { text-decoration:none; }
+  .chk { display:flex; align-items:center; gap:8px; font-size:13.5px; color:var(--muted); cursor:pointer; } .chk input { width:auto; margin:0; }
+  .langsw { display:inline-flex; align-items:center; gap:5px; font-size:13px; color:var(--muted); text-decoration:none; cursor:pointer; }
   .mob-only { display:none !important; }
   @media (max-width:800px) { .mob-only { display:grid !important; } .desk-only { display:none !important; } }
 </style>
@@ -252,7 +254,52 @@
 <body>
 <div id="loading"></div>
 <div id="root"></div>
+<script src="/i18n.js"></script>
 <script>
+// ---------- Langue de l'interface : celle de la boutique (français, sinon anglais) ----------
+// Les textes restent écrits en français dans ce fichier ; t() les traduit à l'affichage (dictionnaire public/i18n.js).
+let LANG = 'fr', LOC = 'fr-FR';
+function t(s) {
+  if (LANG === 'fr' || typeof s !== 'string' || !s.trim()) return s;
+  if (I18N_EN[s] != null) return I18N_EN[s];
+  const k = s.trim();
+  if (k !== s && I18N_EN[k] != null) return s.replace(k, I18N_EN[k]);
+  const pre = s.match(/^([^\p{L}\d«(]+)(\p{L}.*)$/su); // « ✅ Pays de livraison », « 📷 Photos — »…
+  if (pre && I18N_EN[pre[2]] != null) return pre[1] + I18N_EN[pre[2]];
+  for (const [re, rep] of I18N_EN_RE) if (re.test(s)) return s.replace(re, rep);
+  if (window.I18N_MISS) I18N_MISS.add(s); // tests : textes non traduits
+  return s;
+}
+function setLang(l) {
+  LANG = !l || l === 'fr' ? 'fr' : 'en'; LOC = LANG === 'fr' ? 'fr-FR' : 'en-GB';
+  document.documentElement.lang = LANG;
+}
+setLang(localStorage.getItem('lang') || ((navigator.language || '').startsWith('en') ? 'en' : 'fr'));
+// Tout texte affiché passe par t() : h(), textContent, append/replaceChildren, alert/confirm.
+// Les données (messages des clients, noms…) sont insérées en nœuds texte (raw) et ne sont jamais traduites.
+const raw = s => document.createTextNode(String(s ?? ''));
+{
+  const d = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+  Object.defineProperty(HTMLElement.prototype, 'textContent', { get: d.get, set(v) { d.set.call(this, typeof v === 'string' ? t(v) : v); }, configurable: true });
+  for (const fn of ['append', 'prepend', 'replaceChildren']) {
+    const o = Element.prototype[fn];
+    Element.prototype[fn] = function (...a) { return o.apply(this, a.filter(x => x != null && x !== false).map(x => typeof x === 'string' ? t(x) : x)); };
+  }
+  const al = window.alert.bind(window), cf = window.confirm.bind(window);
+  window.alert = m => al(t(String(m))); window.confirm = m => cf(t(String(m)));
+}
+// Correction proposée après l'annulation d'un message : dans la langue des réponses de la boutique
+const SORRY = {
+  fr: 'Désolé, mon message précédent contenait une erreur, merci de ne pas en tenir compte. ',
+  en: 'Sorry, my previous message contained an error, please disregard it. ',
+  es: 'Disculpe, mi mensaje anterior contenía un error, por favor no lo tenga en cuenta. ',
+  pt: 'Desculpe, a minha mensagem anterior continha um erro, por favor ignore-a. ',
+  ar: 'عذرًا، كانت رسالتي السابقة تحتوي على خطأ، يُرجى تجاهلها. ',
+};
+// Choix de la langue de l'interface (pages de connexion et « Mes boutiques »)
+const langSwitch = onPick => h('a', { href: '#', class: 'langsw', onclick: e => { e.preventDefault(); onPick(LANG === 'fr' ? 'en' : 'fr'); } },
+  ic('globe', 'xs'), raw(LANG === 'fr' ? 'English' : 'Français'));
+
 // Pays de la boutique (onglet Pays) : chargés à la connexion
 let COUNTRY = {}, CURRENCY = {}, KCOUNTRY = {};
 const curOf = code => CURRENCY[code] || 'FCFA';
@@ -405,6 +452,7 @@ function toast({ title, sub, icon = 'chat', color = 'var(--accent)', av, onclick
 let swReg = null;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(r => { swReg = r; }).catch(() => {});
 function sysNotify(title, body, tag, onclick) {
+  title = t(title); body = t(body);
   if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') return;
   try { const n = new Notification(title, { body, tag, icon: '/icon.svg' }); n.onclick = () => { window.focus(); onclick?.(); n.close(); }; }
   catch { swReg?.showNotification(title, { body, tag, icon: '/icon.svg' }); } // Android : notifications via le service worker
@@ -443,9 +491,9 @@ async function checkOrders() {
 // Liens cliquables dans les bulles (texte inséré en nœuds texte : pas d'injection HTML)
 function linkify(text) {
   return String(text).split(/(https?:\/\/[^\s<>"]+)/g).map((part, i) => {
-    if (i % 2 === 0) return part;
+    if (i % 2 === 0) return raw(part);
     const m = part.match(/^(.*?)([.,;:!?)\]]*)$/);
-    return [h('a', { href: m[1], target: '_blank', rel: 'noopener noreferrer' }, m[1]), m[2]];
+    return [h('a', { href: m[1], target: '_blank', rel: 'noopener noreferrer' }, raw(m[1])), raw(m[2])];
   }).flat();
 }
 
@@ -456,14 +504,14 @@ function h(tag, props, ...kids) {
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), busyWrap(e, v));
     else if (k === 'value' || k === 'checked') e[k] = v;
     else if (v === true) e.setAttribute(k, '');
-    else if (v !== false && v != null) e.setAttribute(k, v);
+    else if (v !== false && v != null) e.setAttribute(k, k === 'placeholder' || k === 'title' || k === 'aria-label' ? t(String(v)) : v);
   }
-  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(t(String(c))));
   return e;
 }
 const root = document.getElementById('root');
-const fmtDate = d => new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
-const fmtPrice = (n, cur = 'FCFA') => n == null ? '—' : Number(n).toLocaleString('fr-FR') + ' ' + cur;
+const fmtDate = d => new Date(d).toLocaleString(LOC, { dateStyle: 'short', timeStyle: 'short' });
+const fmtPrice = (n, cur = 'FCFA') => n == null ? '—' : Number(n).toLocaleString(LOC) + ' ' + cur;
 // Montants dans plusieurs devises : « 120 000 FCFA + 50 000 NGN »
 const fmtAmounts = a => Object.keys(a || {}).length ? Object.entries(a).map(([c, n]) => fmtPrice(n, c)).join(' + ') : fmtPrice(0);
 
@@ -517,46 +565,47 @@ function showLogin() {
     h('a', { href: '#', onclick: e => { e.preventDefault(); showSignup(d.trial_days); } }, 'Créer mon compte boutique'), ` (${d.trial_days} jours d'essai gratuit)`); }).catch(() => {});
   root.replaceChildren(h('form', { class: 'card login', onsubmit: go },
     h('h2', {}, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), h('p', { class: 'muted' }, 'Connexion à la plateforme'), login, pw, err,
-    h('button', { class: 'btn primary', type: 'submit' }, 'Se connecter'), signup));
+    h('button', { class: 'btn primary', type: 'submit' }, 'Se connecter'), signup,
+    h('p', { style: 'text-align:center;margin:10px 0 0' }, langSwitch(l => { localStorage.setItem('lang', l); setLang(l); showLogin(); }))));
   pw.focus();
 }
 
 // Inscription d'un commerçant : sa boutique et son compte, puis il configure tout lui-même (onglet Démarrage)
 function showSignup(trialDays) {
-  const f = (k, l, t, ph, ac) => h('div', {}, h('label', {}, l), h('input', { name: k, type: t, placeholder: ph || '', autocomplete: ac || 'off', autocapitalize: k === 'login' ? 'none' : null }));
   const err = h('p', { class: 'err' });
+  const login = h('input', { name: 'login', placeholder: 'ex : awa-cosmetiques', autocomplete: 'username', autocapitalize: 'none' });
+  const pw = h('input', { name: 'password', type: 'password', autocomplete: 'new-password' });
+  const show = h('input', { type: 'checkbox', onchange: () => { pw.type = show.checked ? 'text' : 'password'; } });
   const form = h('form', { class: 'card login', style: 'max-width:420px', onsubmit: async e => {
     e.preventDefault();
-    const el = form.elements;
-    if (el.password.value !== el.password2.value) { err.textContent = 'Les deux mots de passe ne sont pas identiques'; return; }
     try {
-      await api('POST', '/api/signup', { name: el.name.value, whatsapp: el.whatsapp.value, login: el.login.value.trim(), password: el.password.value });
+      await api('POST', '/api/signup', { login: login.value.trim(), password: pw.value, language: LANG });
       start();
     } catch (x) { err.textContent = x.message; }
   } },
     h('h2', {}, 'Créer mon compte'),
     h('p', { class: 'muted' }, `D'abord votre compte, ensuite votre boutique. Essai gratuit de ${trialDays} jours pour chaque boutique.`),
-    f('name', 'Votre nom', 'text', '', 'name'),
-    f('whatsapp', 'Votre WhatsApp (avec indicatif) : vous y recevrez les commandes', 'tel', 'ex : 237 6XX XX XX XX', 'tel'),
-    f('login', 'Identifiant de connexion (lettres sans accent, chiffres, - . _)', 'text', 'ex : awa-cosmetiques', 'username'),
-    f('password', 'Mot de passe (8 caractères minimum)', 'password', '', 'new-password'),
-    f('password2', 'Mot de passe (encore une fois)', 'password', '', 'new-password'),
+    h('label', {}, 'Identifiant'), login, h('p', { class: 'muted', style: 'font-size:12.5px;margin:4px 0 0' }, 'Lettres sans accent, chiffres, - . _'),
+    h('label', {}, 'Mot de passe (8 caractères minimum)'), pw,
+    h('label', { class: 'chk', style: 'margin-top:8px' }, show, 'Afficher le mot de passe'),
     err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer mon compte'),
-    h('p', { style: 'text-align:center;margin:14px 0 0' }, h('a', { href: '#', onclick: e => { e.preventDefault(); showLogin(); } }, 'J\'ai déjà un compte : me connecter')));
+    h('p', { style: 'text-align:center;margin:14px 0 0' }, h('a', { href: '#', onclick: e => { e.preventDefault(); showLogin(); } }, 'J\'ai déjà un compte : me connecter')),
+    h('p', { style: 'text-align:center;margin:10px 0 0' }, langSwitch(l => { localStorage.setItem('lang', l); setLang(l); showSignup(trialDays); })));
   root.replaceChildren(form);
-  form.elements.name.focus();
+  login.focus();
 }
 
 let current = 'stats';
 let goTab = () => {};
 // Menu : icône et libellé de chaque onglet
 const NAV = { stats: ['dash', 'Tableau de bord'], conversations: ['chat', 'Conversations'], orders: ['order', 'Commandes'], offers: ['bag', 'Produits'],
-  knowledge: ['bulb', 'Connaissances'], setup: ['flag', 'Démarrage'], countries: ['globe', 'Pays'], numbers: ['phone', 'Numéros'], advisors: ['team', 'Équipe'],
+  knowledge: ['bulb', 'Connaissances'], setup: ['flag', 'Démarrage'], countries: ['globe', 'Pays de livraison'], numbers: ['phone', 'Numéros'], advisors: ['team', 'Équipe'],
   contacts: ['bell', 'Alertes'], settings: ['gear', "Réglages de l'IA"], shops: ['store', 'Boutiques'] };
 const DAILY = ['stats', 'conversations', 'orders', 'offers', 'knowledge'];
 async function start() {
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
   if (me.hub && !me.chosen) return showHub();
+  setLang(me.super ? 'fr' : me.language);
   applyCountries(me.countries || []);
   lastOrderId = null; ordersTodo = 0;
   const keys = me.owner ? [...DAILY, ...(me.shop.id !== 1 ? ['setup'] : []), 'countries', 'numbers', 'advisors', 'contacts', 'settings', ...(me.super ? ['shops'] : [])]
@@ -602,8 +651,8 @@ async function start() {
   };
   const left = me.shop.days_left;
   const subBanner = !me.super && me.shop.paid_until && left <= 7 ? h('div', { class: 'banner' + (left < 0 ? ' red' : ''), style: 'text-align:center' },
-    left >= 0 && me.shop.signup && me.shop.monthly_price == null ? `🎁 Essai gratuit : encore ${left} jour${left > 1 ? 's' : ''} (jusqu'au ${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Contactez WhatAuto pour vous abonner.`
-    : left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Pensez à le renouveler.`
+    left >= 0 && me.shop.signup && me.shop.monthly_price == null ? `🎁 Essai gratuit : encore ${left} jour${left > 1 ? 's' : ''} (jusqu'au ${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString(LOC)}). Contactez WhatAuto pour vous abonner.`
+    : left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString(LOC)}). Pensez à le renouveler.`
       : `⚠️ Abonnement terminé : l'IA ne répond plus à vos clients. Accès coupé dans ${me.grace + left} jour(s). Contactez WhatAuto pour le renouveler.`) : null;
   // Progression du démarrage (nouvelles boutiques), en bas du menu
   const foot = keys.includes('setup') ? h('div', { class: 'foot', onclick: () => render('setup') }) : null;
@@ -818,6 +867,8 @@ async function showHub(page = 'home') {
   stopPolling();
   let d;
   try { d = await api('GET', '/api/admin/hub'); } catch (x) { if (root.childElementCount) return; throw x; }
+  setLang(d.super ? 'fr' : d.account.language);
+  const pickLang = async l => { await api('PUT', '/api/admin/hub/language', { language: l }); showHub(page); };
   const pages = [['home', 'globe', 'Accueil'], ...(d.account ? [['account', 'user', 'Mon compte']] : []), ['subs', 'cash', 'Abonnements'], ['help', 'chat', 'Assistance']];
   const menu = h('nav', { class: 'card hub-menu' }, pages.map(([k, i, l]) => h('a', { class: k === page ? 'on' : '', onclick: () => showHub(k) }, ic(i, 'sm'), l)));
   // Paliers : nombre de commandes livrées, toutes boutiques confondues
@@ -853,10 +904,10 @@ async function showHub(page = 'home') {
       ];
     },
     account: () => {
-      const name = h('input', { value: d.account.name }), wa = h('input', { value: '+' + d.account.whatsapp, type: 'tel' });
+      const name = h('input', { value: d.account.name }), wa = h('input', { value: d.account.whatsapp ? '+' + d.account.whatsapp : '', type: 'tel', placeholder: 'Facultatif' });
       const cpw = h('input', { type: 'password', autocomplete: 'current-password' }), npw = h('input', { type: 'password', autocomplete: 'new-password' });
       const msg = h('p', { class: 'err' });
-      return [h('h2', {}, 'Mon compte'), h('p', { class: 'muted' }, `Identifiant de connexion : ${d.account.login} · compte créé le ${new Date(d.account.created_at).toLocaleDateString('fr-FR')}`),
+      return [h('h2', {}, 'Mon compte'), h('p', { class: 'muted' }, `Identifiant de connexion : ${d.account.login} · compte créé le ${new Date(d.account.created_at).toLocaleDateString(LOC)}`),
         h('form', { onsubmit: async e => {
           e.preventDefault();
           try { await api('PUT', '/api/admin/hub/account', { name: name.value, whatsapp: wa.value, current_password: cpw.value, password: npw.value });
@@ -870,7 +921,7 @@ async function showHub(page = 'home') {
       h('p', { class: 'muted' }, `Un abonnement par boutique. Après la date de fin, ${d.grace} jours de grâce, puis l'IA ne répond plus et l'accès à la boutique est coupé. Pour payer ou renouveler, contactez WhatAuto.`),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Boutique', 'Statut', 'Payé jusqu\'au', 'Prix mensuel'].map(t => h('th', {}, t)))),
         h('tbody', {}, d.shops.map(s => { const [k, l] = shopState(s); return h('tr', {}, h('td', {}, s.name), h('td', {}, h('span', { class: 'st ' + k }, l)),
-          h('td', {}, s.paid_until ? new Date(s.paid_until + 'T12:00:00').toLocaleDateString('fr-FR') + (s.days_left >= 0 ? ` (${s.days_left} j)` : '') : 'Illimité'),
+          h('td', {}, s.paid_until ? new Date(s.paid_until + 'T12:00:00').toLocaleDateString(LOC) + (s.days_left >= 0 ? ` (${s.days_left} j)` : '') : 'Illimité'),
           h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—')); })))),
       supportBtn('Renouveler un abonnement')],
     help: () => [h('h2', {}, 'Assistance'),
@@ -885,7 +936,7 @@ async function showHub(page = 'home') {
       : h('p', { class: 'muted' }, 'Contactez l\'équipe WhatAuto qui vous a ouvert votre accès.');
   }
   function newShopForm() {
-    const name = h('input', { placeholder: 'ex : Awa Bijoux' }), lang = langSelect('fr'), err = h('p', { class: 'err' });
+    const name = h('input', { placeholder: 'ex : Awa Bijoux' }), lang = langSelect(LANG), err = h('p', { class: 'err' });
     const close = () => modal.remove();
     const modal = h('div', { class: 'modal', onclick: e => { if (e.target === modal) close(); } }, h('form', { class: 'card', onsubmit: async e => {
       e.preventDefault();
@@ -898,7 +949,7 @@ async function showHub(page = 'home') {
   }
   // Compte sans boutique (juste après l'inscription) : dernière étape, le nom et la langue de la boutique
   if (d.account && !d.shops.length && page === 'home') {
-    const name = h('input', { placeholder: 'ex : Awa Cosmétiques', autocomplete: 'organization' }), lang = langSelect('fr'), err = h('p', { class: 'err' });
+    const name = h('input', { placeholder: 'ex : Awa Cosmétiques', autocomplete: 'organization' }), lang = langSelect(LANG), err = h('p', { class: 'err' });
     const form = h('form', { class: 'card', style: 'margin:0', onsubmit: async e => {
       e.preventDefault();
       try { const s = await api('POST', '/api/admin/hub/shops', { name: name.value, language: lang.value }); enterShop({ ...s, numbers: 0 }, 'setup'); } catch (x) { err.textContent = x.message; }
@@ -909,6 +960,7 @@ async function showHub(page = 'home') {
     const acct = h('div', { class: 'card hub-menu', style: 'margin:0' },
       h('div', { class: 'row', style: 'padding:8px 12px 10px;border-bottom:1px solid var(--line);margin-bottom:4px' }, h('span', { class: 'mav' }, ic('user', 'sm')), h('b', {}, d.name)),
       h('a', { onclick: () => showHub('account') }, ic('gear', 'sm'), 'Gérer le compte'),
+      h('a', { onclick: () => pickLang(LANG === 'fr' ? 'en' : 'fr') }, ic('globe', 'sm'), h('span', { class: 'grow' }, 'Langue'), h('span', { class: 'muted' }, raw(LANG === 'fr' ? 'Français' : 'English'))),
       d.support ? h('a', { href: `https://wa.me/${d.support}`, target: '_blank', rel: 'noopener' }, ic('chat', 'sm'), 'Assistance') : null,
       h('a', { onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, ic('logout', 'sm'), 'Déconnexion'));
     root.replaceChildren(h('div', { class: 'first-shop' }, h('div', { class: 'logo', style: 'justify-content:center;color:var(--text);font-size:20px' }, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), form, acct));
@@ -917,7 +969,8 @@ async function showHub(page = 'home') {
   }
   root.replaceChildren(h('div', { class: 'hub' },
     h('header', { class: 'hub-top' }, h('div', { class: 'logo' }, h('span', { class: 'mk' }, ic('spark')), 'WhatAuto'), h('span', { class: 'grow' }),
-      h('span', { class: 'muted', style: 'font-size:13.5px' }, d.super ? 'Administrateur WhatAuto' : d.name),
+      d.account ? langSwitch(pickLang) : null,
+      h('span', { class: 'muted', style: 'font-size:13.5px' }, d.super ? 'Administrateur WhatAuto' : raw(d.name)),
       h('button', { class: 'ibtn', title: 'Déconnexion', onclick: async () => { await api('POST', '/api/logout'); showLogin(); } }, ic('logout'))),
     h('div', { class: 'hub-grid' }, h('div', { class: 'hub-left' }, menu, tierCard), h('div', { class: 'card hub-main' }, views[page]()))));
 }
@@ -961,7 +1014,7 @@ async function shopsView(main) {
   const rows = await api('GET', '/api/admin/shops');
   const box = h('div');
   const reload = () => shopsView(main);
-  const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR');
+  const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString(LOC);
   const sub = s => s.id === 1 ? '♾️ Illimité (votre boutique)' : !s.active ? '⛔ Désactivée'
     : !s.paid_until ? '♾️ Sans date de fin'
     : s.days_left >= 0 ? `✅ Payé jusqu'au ${fmtDay(s.paid_until)}${s.days_left <= 3 ? ` ⏰ ${s.days_left} j` : ''}`
@@ -1029,7 +1082,7 @@ async function statsView(main) {
   const chart = (title, key, unit) => {
     const max = Math.max(1, ...d.daily.map(x => x[key]));
     const total = d.daily.reduce((a, x) => a + x[key], 0);
-    const lbl = day => new Date(day + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    const lbl = day => new Date(day + 'T12:00:00').toLocaleDateString(LOC, { day: 'numeric', month: 'short' });
     return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h3', { class: 'grow', style: 'margin:0' }, title), h('span', { class: 'muted' }, `${total} sur ${d.daily.length} jours`)),
       h('div', { class: 'bars', style: 'margin-top:12px' }, d.daily.map(x => h('div', { class: 'bw', title: `${lbl(x.day)} : ${x[key]} ${unit}` },
         h('div', { class: 'bar', style: `height:${(100 * x[key] / max).toFixed(1)}%` })))),
@@ -1085,22 +1138,22 @@ function avatar(name, key, size) {
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function shortTime(d) {
   d = new Date(d); const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
-  if (sameDay(d, now)) return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay(d, now)) return d.toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' });
   if (sameDay(d, y)) return 'Hier';
-  if (now - d < 6 * 864e5) return d.toLocaleDateString('fr-FR', { weekday: 'long' });
-  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  if (now - d < 6 * 864e5) return d.toLocaleDateString(LOC, { weekday: 'long' });
+  return d.toLocaleDateString(LOC, { day: '2-digit', month: '2-digit', year: '2-digit' });
 }
 function dayLabel(d) {
   d = new Date(d); const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
   if (sameDay(d, now)) return "Aujourd'hui";
   if (sameDay(d, y)) return 'Hier';
-  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return d.toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 const convName = c => c.customer_name || '+' + c.wa_id;
 const stripPhotoTag = t => String(t || '').replace(/^\[Photos? envoyées?[^\]]*\]\s?/, '');
 function preview(c) {
-  if (c.last_image) return '📷 ' + (stripPhotoTag(c.last_message) || 'Photo');
-  return String(c.last_message || '').replace(/^(?:(?:↩️|📢)[^\n]*\n)+/u, '');
+  if (c.last_image) return raw('📷 ' + (stripPhotoTag(c.last_message) || t('Photo')));
+  return raw(String(c.last_message || '').replace(/^(?:(?:↩️|📢)[^\n]*\n)+/u, ''));
 }
 
 function beep() {
@@ -1119,7 +1172,7 @@ function notifyNew(c) {
   beep();
   const open = () => { convState.openId = c.id; goTab('conversations'); };
   toast({ title: convName(c) + (c.human_mode ? ' · attend un conseiller' : ''), sub: preview(c), av: avatar(c.customer_name, c.wa_id, 40), onclick: open });
-  sysNotify(convName(c) + (c.human_mode ? ' (attend un conseiller)' : ''), preview(c), 'conv' + c.id, open);
+  sysNotify(convName(c) + (c.human_mode ? ' (attend un conseiller)' : ''), preview(c).textContent, 'conv' + c.id, open);
 }
 function updateTotals() {
   const total = convState.list.reduce((a, c) => a + (c.unread || 0), 0);
@@ -1464,14 +1517,14 @@ async function convView(main) {
         const del = m.role === 'assistant' && !m.deleted_at ? h('button', { class: 'del', title: 'Annuler ce message (erreur)', onclick: async () => {
           if (!confirm("Annuler ce message ?\n\nIl sera barré ici et l'IA n'en tiendra plus compte.\n⚠️ WhatsApp ne permet pas de l'effacer du téléphone du client : pensez à lui envoyer une correction.")) return;
           await api('DELETE', `/api/admin/conversations/${c.id}/messages/${m.id}`);
-          if (!input.value.trim()) input.value = 'Désolé, mon message précédent contenait une erreur, merci de ne pas en tenir compte. ';
+          if (!input.value.trim()) input.value = SORRY[me.language] || SORRY.fr;
           input.focus(); await loadMsgs();
         } }, ic('trash', 'xs')) : null;
         const mine = m.role === 'assistant';
         els.push(h('div', { class: 'b' + (mine ? ' me' : '') + (m.deleted_at ? ' gone' : '') },
           mine ? h('div', { class: 'by' }, m.source === 'human' ? [ic('user', 'xs'), m.author || 'Conseiller'] : [ic('spark', 'xs'), 'IA']) : null,
           quote, img, text ? h('div', {}, ...linkify(text)) : null,
-          h('div', { class: 'meta' }, m.deleted_at ? 'Annulé · ' : '', d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+          h('div', { class: 'meta' }, m.deleted_at ? 'Annulé · ' : '', d.toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' }),
             mine && !m.deleted_at ? h('span', { class: 'tk', title: 'Envoyé' }, ic('tick', 'xs')) : null, del)));
       }
       for (const o of orders) els.push(orderNote(o));
@@ -1520,7 +1573,7 @@ async function settingsView(main) {
   const form = h('form', { class: 'card', onsubmit: async e => {
     e.preventDefault();
     const data = Object.fromEntries(fields.map(([k]) => [k, form.elements[k].value]));
-    try { await api('PUT', '/api/admin/settings', data); err.textContent = ''; alert('Réglages enregistrés : l\'IA les utilise dès le prochain message.'); } catch (x) { err.textContent = x.message; }
+    try { await api('PUT', '/api/admin/settings', data); err.textContent = ''; if (data.language && data.language !== me.language) { await start(); return; } alert('Réglages enregistrés : l\'IA les utilise dès le prochain message.'); } catch (x) { err.textContent = x.message; }
   } },
     h('h2', {}, 'Réglages de l\'IA'),
     h('p', { class: 'muted' }, 'Ces textes sont transmis à Claude avec le catalogue du pays du client.'),
