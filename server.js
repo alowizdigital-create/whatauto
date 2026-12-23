@@ -133,7 +133,21 @@ async function initDb() {
     ALTER TABLE offers ADD COLUMN IF NOT EXISTS custom_fields text NOT NULL DEFAULT '';
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit integer;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit_paid_at timestamptz;
+    -- Statistiques : date de début de conversation, articles commandés structurés
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS created_at timestamptz;
+    UPDATE conversations c SET created_at = COALESCE((SELECT min(m.created_at) FROM messages m WHERE m.conversation_id = c.id), c.last_message_at)
+      WHERE created_at IS NULL;
+    ALTER TABLE conversations ALTER COLUMN created_at SET DEFAULT now();
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS lines jsonb;
   `);
+  // Publicité qui a amené le client (texte de la pub) : à la création de la colonne, retrouvée dans l'historique
+  const { rowCount: hasAd } = await db.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_name = 'conversations' AND column_name = 'ad'");
+  if (!hasAd) {
+    await db.query('ALTER TABLE conversations ADD COLUMN ad text');
+    await db.query(`UPDATE conversations c SET ad = (SELECT substring(m.content from '📢 Venu de la publicité : « (.*?) »') FROM messages m
+      WHERE m.conversation_id = c.id AND m.role = 'user' AND m.content LIKE '%📢 Venu de la publicité%' ORDER BY m.id LIMIT 1)`);
+  }
   // Messages lus dans la plateforme : à la création de la colonne, l'historique existant est considéré comme lu
   const { rowCount: hasRead } = await db.query(
     "SELECT 1 FROM information_schema.columns WHERE table_name = 'conversations' AND column_name = 'read_id'");
@@ -500,7 +514,7 @@ async function runTool(use, num, conv) {
     if (!lines.length) return 'ERREUR : aucun article. Commande NON enregistrée.';
     const { rows: offs } = await db.query('SELECT id, name, price, min_price, group_link, deposit_percent, custom_fields FROM offers WHERE id = ANY($1) AND country = $2 AND active',
       [lines.map(l => Number(l.product_ref)).filter(Number.isInteger), num.country]);
-    const parts = [];
+    const parts = [], lineData = [];
     let total = 0, deposit = 0;
     for (const l of lines) {
       const o = offs.find(x => x.id === Number(l.product_ref));
@@ -514,6 +528,7 @@ async function runTool(use, num, conv) {
       const details = String(l.custom_details || '').trim().slice(0, 500);
       if (o.deposit_percent > 0 && o.custom_fields && !details) return `ERREUR : détails de personnalisation manquants pour « ${o.name} » (à demander : ${o.custom_fields}). Commande NON enregistrée : demande-les au client.`;
       parts.push(`${qty} x ${o.name} à ${fcfa(unit)}${unit < o.price ? ` (rabais, prix normal ${fcfa(o.price)})` : ''}${o.deposit_percent > 0 ? ` — SUR COMMANDE${details ? ` — personnalisation : ${details}` : ''}` : ''}`);
+      lineData.push({ ref: o.id, name: o.name, qty, unit });
       total += qty * unit;
       if (o.deposit_percent > 0) deposit += Math.ceil(qty * unit * Math.min(o.deposit_percent, 100) / 100);
     }
@@ -522,10 +537,10 @@ async function runTool(use, num, conv) {
     if (!String(i.address || '').trim()) return 'ERREUR : quartier ou point de repère manquant. Commande NON enregistrée : demande-le au client.';
     const managers = await advisorsOf(offs.map(x => x.id)), advisorIds = managers.filter(Boolean);
     const { rows: [o] } = await db.query(
-      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids, deposit, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+      `INSERT INTO orders (conversation_id, country, customer_name, phone, city, address, items, notes, total, advisor_ids, deposit, status, lines)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
       [conv.id, num.country, i.customer_name || conv.customer_name || '', phone, i.city || '', i.address || '', items, i.notes || '', total, advisorIds,
-       deposit || null, deposit ? 'deposit' : 'new']);
+       deposit || null, deposit ? 'deposit' : 'new', JSON.stringify(lineData)]);
     // Commande à plusieurs conseillers : chacun voit la commande, la conversation reste à l'un d'eux
     if (!managers.includes(conv.advisor_id ?? null)) await assignAdvisor(conv, advisorIds[0]);
     await alertStaff(num,
@@ -735,6 +750,8 @@ async function handleMessage(number, m, name) {
   // Copie du numéro avec le pays de livraison de ce client : catalogue, commandes et alertes suivent ce pays
   const num = { ...number, country: conv.country };
   const quote = await quotedContext(conv.id, m);
+  const ad = m.referral && [m.referral.headline, m.referral.body].filter(Boolean).join(' — ').replace(/\s+/g, ' ').slice(0, 300);
+  if (ad && !conv.ad) await db.query('UPDATE conversations SET ad = $2 WHERE id = $1', [conv.id, ad]);
   const raw = extractText(m);
   const text = raw && quote + raw;
   const stored = text ? text.slice(0, 4500) : quote + `[${m.type}]`;
@@ -1043,6 +1060,54 @@ admin.put('/settings', wrap(async (req, res) => {
     }
   }
   res.json(await getSettings());
+}));
+
+// Statistiques (administrateur) : période en jours (0 = depuis le début), jours comptés à l'heure de Douala
+admin.get('/stats', wrap(async (req, res) => {
+  const days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 0;
+  const per = col => `($1 = 0 OR ${col} > now() - make_interval(days => $1))`;
+  const sold = "o.status <> 'cancelled'";
+  const [convs, msgs, human, orders, daily, ads, countries, lines] = await Promise.all([
+    db.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE c.ad IS NOT NULL)::int AS ad,
+        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM orders o WHERE o.conversation_id = c.id AND ${sold}))::int AS converted
+      FROM conversations c WHERE ${per('c.created_at')}`, [days]),
+    db.query(`SELECT count(*) FILTER (WHERE role = 'user')::int AS client, count(*) FILTER (WHERE role = 'assistant' AND source = 'bot')::int AS ai,
+        count(*) FILTER (WHERE source = 'human')::int AS human FROM messages WHERE deleted_at IS NULL AND ${per('created_at')}`, [days]),
+    db.query('SELECT count(*)::int AS n FROM conversations WHERE human_mode'),
+    db.query(`SELECT o.status, count(*)::int AS n, COALESCE(sum(o.total), 0)::bigint AS amount FROM orders o WHERE ${per('o.created_at')} GROUP BY o.status`, [days]),
+    db.query(`WITH d AS (SELECT generate_series((now() AT TIME ZONE 'Africa/Douala')::date - ($1::int - 1), (now() AT TIME ZONE 'Africa/Douala')::date, interval '1 day')::date AS day)
+      SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
+        (SELECT count(*)::int FROM conversations c WHERE (c.created_at AT TIME ZONE 'Africa/Douala')::date = d.day) AS convs,
+        (SELECT count(*)::int FROM orders o WHERE (o.created_at AT TIME ZONE 'Africa/Douala')::date = d.day AND ${sold}) AS orders
+      FROM d ORDER BY d.day`, [days || 90]),
+    db.query(`SELECT c.ad, count(*)::int AS convs,
+        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM orders o WHERE o.conversation_id = c.id AND ${sold}))::int AS orders
+      FROM conversations c WHERE c.ad IS NOT NULL AND ${per('c.created_at')} GROUP BY c.ad ORDER BY convs DESC LIMIT 10`, [days]),
+    db.query(`SELECT x.country, sum(x.convs)::int AS convs, sum(x.orders)::int AS orders, sum(x.amount)::bigint AS amount FROM (
+        SELECT COALESCE(c.country, n.country) AS country, 1 AS convs, 0 AS orders, 0 AS amount
+          FROM conversations c JOIN numbers n ON n.id = c.number_id WHERE ${per('c.created_at')}
+        UNION ALL SELECT o.country, 0, 1, COALESCE(o.total, 0) FROM orders o WHERE ${sold} AND ${per('o.created_at')}) x
+      GROUP BY x.country ORDER BY x.country`, [days]),
+    db.query(`SELECT o.lines, o.items FROM orders o WHERE ${sold} AND ${per('o.created_at')}`, [days]),
+  ]);
+  // Produits les plus commandés : articles structurés, sinon relus dans le texte des anciennes commandes (« 2 x Nom à 5 000 FCFA »)
+  const prod = new Map();
+  for (const o of lines.rows) {
+    const list = Array.isArray(o.lines) ? o.lines
+      : [...String(o.items).matchAll(/^(\d+) x (.+?) à ([\d\s\u202f]+) FCFA/gm)].map(m => ({ qty: +m[1], name: m[2], unit: +m[3].replace(/\D/g, '') }));
+    for (const l of list) {
+      const p = prod.get(l.name) || { name: l.name, qty: 0, amount: 0, orders: 0 };
+      p.qty += l.qty; p.amount += l.qty * l.unit; p.orders += 1;
+      prod.set(l.name, p);
+    }
+  }
+  res.json({
+    days, convs: convs.rows[0], msgs: msgs.rows[0], human_now: human.rows[0].n,
+    orders: Object.fromEntries(orders.rows.map(r => [r.status, { n: r.n, amount: Number(r.amount) }])),
+    daily: daily.rows, ads: ads.rows,
+    countries: countries.rows.map(r => ({ ...r, amount: Number(r.amount) })),
+    products: [...prod.values()].sort((a, b) => b.amount - a.amount).slice(0, 10),
+  });
 }));
 
 const advisorId = req => (req.user.owner ? null : req.user.id); // null = administrateur, voit tout

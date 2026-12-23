@@ -81,6 +81,15 @@
   .kcard { border:1px solid var(--line); border-radius:10px; padding:12px; margin:10px 0; }
   .kcard.pending { border-color:#e6a100; background:rgba(230,161,0,.06); }
   .tag-h { font-size:11px; color:var(--danger); border:1px solid var(--danger); border-radius:99px; padding:0 6px; white-space:nowrap; }
+  /* Statistiques */
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:12px; margin-bottom:16px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .tile .v { font-size:26px; font-weight:700; line-height:1.2; } .tile .k { font-size:13px; color:var(--muted); } .tile .s { font-size:12px; color:var(--muted); margin-top:4px; }
+  .bars { display:flex; align-items:flex-end; gap:2px; height:140px; border-bottom:1px solid var(--line); }
+  .bars .bw { flex:1; height:100%; display:flex; align-items:flex-end; cursor:default; }
+  .bars .bar { width:100%; background:var(--accent); border-radius:4px 4px 0 0; min-height:0; }
+  .bars .bw:hover .bar { opacity:.75; }
+  .axis { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); margin-top:4px; }
   .wa-chat { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--chatbg); }
   .wa-head { display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--card); border-bottom:1px solid var(--line); }
   .wa-body { flex:1; overflow-y:auto; padding:16px 6%; display:flex; flex-direction:column; gap:4px; }
@@ -177,7 +186,7 @@ const SETTINGS = [
   ['deposit_CF', "Sur commande – Centrafrique : comment verser l'acompte", 'textarea'],
   ['alert_template', "Modèle d'alerte WhatsApp (nom du modèle approuvé dans WhatsApp Manager, avec une variable {{1}})", 'text'],
 ];
-const TABS = [['orders', 'Commandes'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
+const TABS = [['orders', 'Commandes'], ['stats', 'Statistiques'], ['offers', 'Produits'], ['conversations', 'Conversations'], ['knowledge', 'Connaissances'], ['numbers', 'Numéros'], ['advisors', 'Conseillers'], ['contacts', 'Alertes'], ['settings', 'Réglages']];
 const ADVISOR_TABS = ['conversations', 'orders'];
 let me = { owner: true };
 
@@ -273,7 +282,7 @@ async function start() {
       k === 'knowledge' ? h('span', { class: 'badge navbadge warn', id: 'nav-know', style: 'display:none' }) : null)));
     showPending();
     updateTotals();
-    const view = { orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
+    const view = { stats: statsView, orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
     view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
   };
   root.replaceChildren(
@@ -433,6 +442,54 @@ async function ordersView(main) {
               if (!r.sent) alert("Acompte enregistré, mais le message WhatsApp n'a pas pu partir (client silencieux depuis plus de 24 h ?). Prévenez-le par téléphone.");
               ordersView(main); } catch (x) { alert(x.message); e.target.disabled = false; } } }, '✅ Acompte reçu') : null)))
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
+}
+
+// ---------- Statistiques ----------
+let statsDays = 30;
+async function statsView(main) {
+  const d = await api('GET', '/api/admin/stats?days=' + statsDays);
+  const pct = (a, b) => b ? Math.round(100 * a / b) + ' %' : '—';
+  const O = s => d.orders[s] || { n: 0, amount: 0 };
+  const statuses = Object.keys(STATUS);
+  const nOrders = statuses.filter(s => s !== 'cancelled').reduce((a, s) => a + O(s).n, 0);
+  const amount = statuses.filter(s => s !== 'cancelled').reduce((a, s) => a + O(s).amount, 0);
+  const closed = O('delivered').n + O('cancelled').n;
+  const tile = (k, v, sub) => h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), sub ? h('div', { class: 's' }, sub) : null);
+  // Barres par jour (une seule série par graphique, survol = valeur exacte)
+  const chart = (title, key, unit) => {
+    const max = Math.max(1, ...d.daily.map(x => x[key]));
+    const total = d.daily.reduce((a, x) => a + x[key], 0);
+    const lbl = day => new Date(day + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    return h('div', { class: 'card' }, h('div', { class: 'row' }, h('h3', { class: 'grow', style: 'margin:0' }, title), h('span', { class: 'muted' }, `${total} sur ${d.daily.length} jours`)),
+      h('div', { class: 'bars', style: 'margin-top:12px' }, d.daily.map(x => h('div', { class: 'bw', title: `${lbl(x.day)} : ${x[key]} ${unit}` },
+        h('div', { class: 'bar', style: `height:${(100 * x[key] / max).toFixed(1)}%` })))),
+      h('div', { class: 'axis' }, h('span', {}, lbl(d.daily[0].day)), h('span', {}, 'max ' + max + ' / jour'), h('span', {}, lbl(d.daily[d.daily.length - 1].day))));
+  };
+  const table = (title, hint, heads, rows) => h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, title), hint ? h('p', { class: 'muted' }, hint) : null,
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: heads.length, class: 'muted' }, 'Rien sur cette période.'))))));
+  const periods = [[7, '7 jours'], [30, '30 jours'], [90, '90 jours'], [0, 'Depuis le début']];
+  main.replaceChildren(
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, 'Statistiques'),
+      h('div', { class: 'chips' }, periods.map(([v, l]) => h('button', { class: 'chip' + (v === statsDays ? ' on' : ''), onclick: () => { statsDays = v; return statsView(main); } }, l)))),
+      h('p', { class: 'muted', style: 'margin-bottom:0' }, "Mettez à jour le statut des commandes (Livrée, Annulée) : le chiffre d'affaires livré et le taux de livraison en dépendent.")),
+    h('div', { class: 'tiles' },
+      tile('Nouvelles conversations', d.convs.total, d.convs.ad ? `dont ${d.convs.ad} venues d'une publicité` : null),
+      tile('Commandes', nOrders, `${pct(d.convs.converted, d.convs.total)} des conversations commandent`),
+      tile('Montant commandé', fmtPrice(amount), 'hors commandes annulées'),
+      tile('Livré (encaissé)', fmtPrice(O('delivered').amount), `${O('delivered').n} commande(s) livrée(s)`),
+      tile('Taux de livraison', pct(O('delivered').n, closed), closed ? `${O('cancelled').n} annulée(s) sur ${closed} terminées` : 'aucune commande terminée'),
+      tile('À traiter', O('new').n + O('confirmed').n + O('deposit').n, `${O('new').n} nouvelle(s), ${O('confirmed').n} confirmée(s), ${O('deposit').n} acompte(s) à verser`),
+      tile('Réponses de l\'IA', d.msgs.ai, `${d.msgs.client} messages de clients · ${d.msgs.human} réponses humaines`),
+      tile('En attente d\'un conseiller', d.human_now, 'conversations en mode humain maintenant')),
+    chart('Nouvelles conversations par jour', 'convs', 'conversation(s)'),
+    chart('Commandes par jour (hors annulées)', 'orders', 'commande(s)'),
+    table('Produits les plus commandés', 'Hors commandes annulées.', ['Produit', 'Commandes', 'Quantité', 'Montant'],
+      d.products.map(p => h('tr', {}, h('td', {}, p.name), h('td', {}, p.orders), h('td', {}, p.qty), h('td', {}, fmtPrice(p.amount))))),
+    table('Publicités', "Texte de la publicité Click-to-WhatsApp qui a amené le client, et combien de ces clients ont commandé.", ['Publicité', 'Conversations', 'Commandes', 'Taux'],
+      d.ads.map(a => h('tr', {}, h('td', { title: a.ad }, (t => t.length > 140 ? t.slice(0, 140) + '…' : t)(a.ad.replace(/\*\*/g, ''))), h('td', {}, a.convs), h('td', {}, a.orders), h('td', {}, pct(a.orders, a.convs))))),
+    table('Par pays', null, ['Pays', 'Conversations', 'Commandes', 'Montant commandé'],
+      d.countries.map(c => h('tr', {}, h('td', {}, COUNTRY[c.country] || c.country), h('td', {}, c.convs), h('td', {}, c.orders), h('td', {}, fmtPrice(c.amount))))));
 }
 
 // ---------- Conversations (style messagerie : non lus, notifications, photos) ----------
