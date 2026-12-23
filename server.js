@@ -42,6 +42,9 @@ const MAX_PHOTOS_PER_SEND = 10;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
 // Abonnement d'une boutique : sans date = illimité ; IA et accès coupés GRACE_DAYS jours après la date payée
 const GRACE_DAYS = 5;
+// Inscription en ligne des commerçants : essai gratuit de TRIAL_DAYS jours (SIGNUP_ENABLED=false pour la fermer)
+const TRIAL_DAYS = Number(env.TRIAL_DAYS || 7);
+const SIGNUP_OPEN = env.SIGNUP_ENABLED !== 'false';
 const TODAY = "(now() AT TIME ZONE 'Africa/Douala')::date";
 const OPEN_SQL = t => `(${t}.active AND (${t}.paid_until IS NULL OR ${t}.paid_until + ${GRACE_DAYS} >= ${TODAY}))`;
 const STATUSES = ['deposit', 'new', 'confirmed', 'delivered', 'cancelled'];
@@ -167,6 +170,10 @@ async function initDb() {
     ALTER TABLE knowledge DROP CONSTRAINT IF EXISTS knowledge_country_check;
     -- Pays de livraison confirmé (indicatif reconnu ou indiqué par le client) ; sinon l'IA le demande
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS country_set boolean NOT NULL DEFAULT true;
+    -- Demande de connexion du numéro WhatsApp envoyée par le commerçant (traitée par l'administrateur WhatAuto)
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS number_request text;
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS number_requested_at timestamptz;
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS signup boolean NOT NULL DEFAULT false;
   `);
   const { rowCount: hasCountries } = await db.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'countries'");
   if (!hasCountries) {
@@ -936,6 +943,31 @@ async function sessionUser(req) {
      WHERE a.id = $1 AND a.session_ver = $2 AND a.active`, [id, ver]);
   return a && a.open ? { super: false, owner: a.role === 'manager', id: a.id, name: a.name, shopId: a.shop_id } : null;
 }
+// Inscription d'un commerçant : sa boutique (essai gratuit) et son compte de gérant, puis connexion directe
+const signupAttempts = new Map();
+app.post('/api/signup', async (req, res) => {
+  try {
+    if (!SIGNUP_OPEN) return res.status(403).json({ error: 'Les inscriptions sont fermées. Contactez WhatAuto.' });
+    const ip = req.ip, now = Date.now(), a = signupAttempts.get(ip);
+    if (a && a.reset > now && a.n >= 3) return res.status(429).json({ error: 'Trop d\'inscriptions depuis cette connexion, réessayez plus tard.' });
+    signupAttempts.set(ip, a && a.reset > now ? { ...a, n: a.n + 1 } : { n: 1, reset: now + 3600e3 });
+    const b = req.body || {};
+    const shopName = String(b.shop_name || '').trim().slice(0, 80);
+    if (!shopName) throw new Error('Nom de la boutique obligatoire');
+    const mgr = advisorInput({ name: b.name, login: b.login, password: b.password, whatsapp: b.whatsapp, role: 'manager' }, true);
+    if (digits(mgr.whatsapp).length < 8) throw new Error('Votre numéro WhatsApp (avec indicatif) est obligatoire');
+    const { rows: [{ d }] } = await db.query(`SELECT (${TODAY} + $1::int)::text AS d`, [TRIAL_DAYS]);
+    const { shop, adv } = await createShop({ name: shopName, paid: d, price: null, notes: `Inscription en ligne — ${mgr.name}, WhatsApp +${mgr.whatsapp}`, active: true }, mgr, true);
+    alertOwner(`🆕 Nouvelle boutique inscrite : « ${shop.name} »\nGérant : ${mgr.name} (${mgr.login}) · WhatsApp +${mgr.whatsapp}\nEssai gratuit jusqu'au ${d.split('-').reverse().join('/')}.`);
+    const v = `a:${adv.id}:1:${now + 7 * 86400e3}`;
+    res.setHeader('Set-Cookie', `sid=${v}.${sign(v)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure ? '; Secure' : ''}`);
+    res.json({ ok: true, trial_until: d });
+  } catch (e) {
+    if (!(e instanceof Error) || e.code) console.error('Inscription', e);
+    res.status(400).json({ error: e.message || 'Inscription impossible, réessayez.' });
+  }
+});
+app.get('/api/signup', (_req, res) => res.json({ open: SIGNUP_OPEN, trial_days: TRIAL_DAYS }));
 const EXPIRED = "L'abonnement de cette boutique est terminé. Contactez WhatAuto pour le renouveler.";
 
 app.post('/api/login', async (req, res) => {
@@ -1015,7 +1047,7 @@ const wrap = fn => (req, res) => fn(req, res).catch(e => {
 
 admin.get('/me', wrap(async (req, res) => {
   const { rows: [shop] } = await db.query(
-    `SELECT id, name, paid_until, (paid_until - ${TODAY})::int AS days_left FROM shops WHERE id = $1`, [req.shopId]);
+    `SELECT id, name, paid_until, signup, monthly_price, (paid_until - ${TODAY})::int AS days_left FROM shops WHERE id = $1`, [req.shopId]);
   const shops = req.user.super ? (await db.query('SELECT id, name, active FROM shops ORDER BY id')).rows : [];
   const countries = (await db.query('SELECT code, name, phone_prefix, currency, active FROM countries WHERE shop_id = $1 ORDER BY id', [req.shopId])).rows;
   res.json({ ok: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries });
@@ -1432,16 +1464,47 @@ function shopInput(b) {
   return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false };
 }
 // Nouvelle boutique avec son premier gérant (accès complet à sa boutique seulement)
-admin.post('/shops', wrap(async (req, res) => {
-  const sh = shopInput(req.body);
-  const mgr = advisorInput({ ...(req.body.manager || {}), role: 'manager' }, true);
-  if ((await db.query('SELECT 1 FROM advisors WHERE login = $1', [mgr.login])).rowCount) throw new Error('Cet identifiant de gérant est déjà pris');
-  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active) VALUES ($1,$2,$3,$4,$5) RETURNING *',
-    [sh.name, sh.paid, sh.price, sh.notes, sh.active]);
+async function createShop(sh, mgr, signup = false) {
+  if ((await db.query('SELECT 1 FROM advisors WHERE login = $1', [mgr.login])).rowCount) throw new Error('Cet identifiant est déjà pris, choisissez-en un autre');
+  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+    [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup]);
   await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2)", [shop.id, sh.name]);
   await db.query("INSERT INTO countries (shop_id, code, name, phone_prefix, currency) VALUES ($1, 'CM', 'Cameroun', '237', 'FCFA')", [shop.id]); // modifiable dans l'onglet Pays
-  await createAdvisor(mgr, shop.id);
+  // Le WhatsApp du gérant reçoit les alertes de sa boutique
+  if (mgr.whatsapp) await db.query("INSERT INTO contacts (shop_id, country, name, whatsapp) VALUES ($1, 'ALL', $2, $3)", [shop.id, mgr.name, mgr.whatsapp]);
+  const adv = await createAdvisor(mgr, shop.id);
+  return { shop, adv };
+}
+admin.post('/shops', wrap(async (req, res) => {
+  const { shop } = await createShop(shopInput(req.body), advisorInput({ ...(req.body.manager || {}), role: 'manager' }, true));
   res.json(shop);
+}));
+// Message à l'administrateur WhatAuto (contacts d'alerte de la boutique n° 1, depuis son numéro)
+async function alertOwner(text) {
+  const { rows: [own] } = await db.query('SELECT * FROM numbers WHERE shop_id = 1 AND active ORDER BY id LIMIT 1');
+  if (own) await alertStaff({ ...own, country: null }, text).catch(e => console.error('Alerte WhatAuto', e.message));
+  else console.log('[ALERTE WHATAUTO]', text);
+}
+// Le commerçant demande la connexion de son numéro WhatsApp (l'administrateur WhatAuto le connecte à l'API Meta)
+admin.post('/number-request', wrap(async (req, res) => {
+  const phone = String(req.body.phone || '').trim().slice(0, 40), notes = String(req.body.notes || '').trim().slice(0, 1000);
+  if (digits(phone).length < 8) throw new Error('Numéro WhatsApp à connecter obligatoire (avec indicatif)');
+  const { rows: [shop] } = await db.query(
+    'UPDATE shops SET number_request = $2, number_requested_at = now() WHERE id = $1 RETURNING name', [req.shopId, `${phone}${notes ? ' — ' + notes : ''}`]);
+  alertOwner(`📲 « ${shop.name} » demande la connexion de son numéro WhatsApp : ${phone}${notes ? `\nNotes : ${notes}` : ''}\nDemandé par : ${req.user.name || 'administrateur'}\nÀ faire : Boutiques → Ouvrir → Numéros.`);
+  res.json({ ok: true });
+}));
+// Étapes de configuration restantes (affichées au gérant tant qu'elles ne sont pas faites)
+admin.get('/onboarding', wrap(async (req, res) => {
+  const { rows: [r] } = await db.query(`SELECT
+      (SELECT count(*)::int FROM countries WHERE shop_id = $1 AND active) AS countries,
+      (SELECT count(*)::int FROM offers WHERE shop_id = $1 AND active) AS offers,
+      (SELECT count(*)::int FROM offers o WHERE o.shop_id = $1 AND EXISTS (SELECT 1 FROM photos p WHERE p.offer_id = o.id)) AS photos,
+      (SELECT count(*)::int FROM settings WHERE shop_id = $1 AND key IN ('tone', 'payment', 'delivery', 'rules') AND value <> '') AS settings,
+      (SELECT count(*)::int FROM contacts WHERE shop_id = $1 AND active) AS contacts,
+      (SELECT count(*)::int FROM numbers WHERE shop_id = $1 AND active) AS numbers,
+      s.number_request, s.number_requested_at FROM shops s WHERE s.id = $1`, [req.shopId]);
+  res.json(r);
 }));
 admin.put('/shops/:id(\\d+)', wrap(async (req, res) => {
   const sh = shopInput(req.body);

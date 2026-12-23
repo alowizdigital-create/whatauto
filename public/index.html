@@ -287,10 +287,40 @@ function showLogin() {
   const pw = h('input', { type: 'password', placeholder: 'Mot de passe', autocomplete: 'current-password' });
   const err = h('p', { class: 'err' });
   const go = async e => { e.preventDefault(); try { await api('POST', '/api/login', { login: login.value.trim(), password: pw.value }); start(); } catch (x) { err.textContent = x.message; } };
+  const signup = h('p', { style: 'text-align:center;margin:14px 0 0' });
+  fetch('/api/signup').then(r => r.json()).then(d => { if (d.open) signup.replaceChildren('Vous êtes commerçant ? ',
+    h('a', { href: '#', onclick: e => { e.preventDefault(); showSignup(d.trial_days); } }, 'Créer mon compte boutique'), ` (${d.trial_days} jours d'essai gratuit)`); }).catch(() => {});
   root.replaceChildren(h('form', { class: 'card login', onsubmit: go },
     h('h2', {}, 'WhatAuto'), h('p', { class: 'muted' }, 'Connexion à la plateforme'), login, pw, err,
-    h('button', { class: 'btn primary', type: 'submit' }, 'Se connecter')));
+    h('button', { class: 'btn primary', type: 'submit' }, 'Se connecter'), signup));
   pw.focus();
+}
+
+// Inscription d'un commerçant : sa boutique et son compte, puis il configure tout lui-même (onglet Démarrage)
+function showSignup(trialDays) {
+  const f = (k, l, t, ph, ac) => h('div', {}, h('label', {}, l), h('input', { name: k, type: t, placeholder: ph || '', autocomplete: ac || 'off', autocapitalize: k === 'login' ? 'none' : null }));
+  const err = h('p', { class: 'err' });
+  const form = h('form', { class: 'card login', style: 'max-width:420px', onsubmit: async e => {
+    e.preventDefault();
+    const el = form.elements;
+    if (el.password.value !== el.password2.value) { err.textContent = 'Les deux mots de passe ne sont pas identiques'; return; }
+    try {
+      await api('POST', '/api/signup', { shop_name: el.shop_name.value, name: el.name.value, whatsapp: el.whatsapp.value, login: el.login.value.trim(), password: el.password.value });
+      current = 'setup'; start();
+    } catch (x) { err.textContent = x.message; }
+  } },
+    h('h2', {}, 'Créer mon compte boutique'),
+    h('p', { class: 'muted' }, `Essai gratuit de ${trialDays} jours. Vous configurez ensuite votre boutique : pays, produits, photos, réglages de l'IA, puis la connexion de votre numéro WhatsApp.`),
+    f('shop_name', 'Nom de votre boutique', 'text', 'ex : Awa Cosmétiques', 'organization'),
+    f('name', 'Votre nom', 'text', '', 'name'),
+    f('whatsapp', 'Votre WhatsApp (avec indicatif) : vous y recevrez les commandes', 'tel', 'ex : 237 6XX XX XX XX', 'tel'),
+    f('login', 'Identifiant de connexion (lettres sans accent, chiffres, - . _)', 'text', 'ex : awa-cosmetiques', 'username'),
+    f('password', 'Mot de passe (8 caractères minimum)', 'password', '', 'new-password'),
+    f('password2', 'Mot de passe (encore une fois)', 'password', '', 'new-password'),
+    err, h('button', { class: 'btn primary', type: 'submit' }, 'Créer ma boutique'),
+    h('p', { style: 'text-align:center;margin:14px 0 0' }, h('a', { href: '#', onclick: e => { e.preventDefault(); showLogin(); } }, 'J\'ai déjà un compte : me connecter')));
+  root.replaceChildren(form);
+  form.elements.shop_name.focus();
 }
 
 let current = 'orders';
@@ -298,7 +328,7 @@ let goTab = () => {};
 async function start() {
   try { me = await api('GET', '/api/admin/me'); } catch { return; }
   applyCountries(me.countries || []);
-  const tabs = (me.owner ? TABS : TABS.filter(([k]) => ADVISOR_TABS.includes(k))).concat(me.super ? [['shops', 'Boutiques']] : []);
+  const tabs = (me.owner && me.shop.id !== 1 ? [['setup', 'Démarrage']] : []).concat(me.owner ? TABS : TABS.filter(([k]) => ADVISOR_TABS.includes(k))).concat(me.super ? [['shops', 'Boutiques']] : []);
   if (!me.owner) current = 'conversations';
   if (!tabs.some(([k]) => k === current)) current = tabs[0][0];
   const nav = h('nav');
@@ -312,7 +342,7 @@ async function start() {
       k === 'knowledge' ? h('span', { class: 'badge navbadge warn', id: 'nav-know', style: 'display:none' }) : null)));
     showPending();
     updateTotals();
-    const view = { shops: shopsView, stats: statsView, orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
+    const view = { setup: setupView, shops: shopsView, stats: statsView, orders: ordersView, conversations: convView, knowledge: knowledgeView, settings: settingsView }[tab] || (m => crudView(tab, m));
     view(main).catch(e => main.replaceChildren(h('div', { class: 'card err' }, e.message)));
   };
   // Changer de boutique (administrateur WhatAuto) : tout est rechargé pour la boutique choisie
@@ -321,7 +351,8 @@ async function start() {
     me.shops.map(s => h('option', { value: s.id, selected: s.id === me.shop.id }, '🏪 ' + s.name + (s.active ? '' : ' (désactivée)')))) : null;
   const left = me.shop.days_left;
   const subBanner = !me.super && me.shop.paid_until && left <= 7 ? h('div', { class: 'banner', style: 'text-align:center' },
-    left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Pensez à le renouveler.`
+    left >= 0 && me.shop.signup && me.shop.monthly_price == null ? `🎁 Essai gratuit : encore ${left} jour${left > 1 ? 's' : ''} (jusqu'au ${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Contactez WhatAuto pour vous abonner.`
+    : left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString('fr-FR')}). Pensez à le renouveler.`
       : `⚠️ Abonnement terminé : l'IA ne répond plus à vos clients. Accès coupé dans ${me.grace + left} jour(s). Contactez WhatAuto pour le renouveler.`) : null;
   root.replaceChildren(
     h('header', {}, h('h1', {}, 'What', h('span', {}, 'Auto')), shopSel, nav,
@@ -367,6 +398,8 @@ function cell(f, v, r = {}) {
 async function crudView(res, main) {
   const sc = SCHEMAS[res];
   const ro = res === 'numbers' && !me.super; // numéros WhatsApp : gérés par WhatAuto
+  if (ro) api('GET', '/api/admin/onboarding').then(o => box.replaceChildren(h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'Connecter un numéro WhatsApp'),
+    numberRequestForm(o, () => crudView(res, main))))).catch(() => {});
   const [rows, advisors] = await Promise.all([api('GET', '/api/admin/' + res), res === 'offers' ? api('GET', '/api/admin/advisors') : []]);
   if (res === 'offers') sc.fields.find(f => f.k === 'advisor_id').opts =
     [['', 'Administrateur'], ...advisors.map(a => [String(a.id), a.name + (a.active ? '' : ' (inactif)')])];
@@ -409,7 +442,7 @@ async function crudView(res, main) {
   main.replaceChildren(
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, sc.title), ['advisors', 'countries'].includes(res) || Object.keys(COUNTRY).length < 2 ? null : h('div', {}, filter), ro ? null : h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Ajouter')),
-      h('p', { class: 'muted' }, ro ? 'Vos numéros WhatsApp sont connectés et gérés par WhatAuto. Contactez WhatAuto pour en ajouter ou en modifier un.' : sc.hint),
+      h('p', { class: 'muted' }, ro ? 'Vos numéros WhatsApp sont connectés et gérés par WhatAuto. Pour en connecter un nouveau, envoyez une demande ci-dessous.' : sc.hint),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, sc.cols.map(k => h('th', {}, COL_LABELS[k] || sc.fields.find(f => f.k === k)?.l || k)), h('th'))), tbody))),
     box);
 }
@@ -492,6 +525,40 @@ async function ordersView(main) {
         : h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'Aucune commande pour le moment.')))))));
 }
 
+// ---------- Démarrage : étapes de configuration d'une boutique ----------
+function numberRequestForm(o, onDone) {
+  const err = h('p', { class: 'err' });
+  const phone = h('input', { type: 'tel', placeholder: 'ex : +237 6XX XX XX XX' });
+  const notes = h('textarea', { placeholder: 'Facultatif : nom du compte Facebook / Meta Business, disponibilités pour un appel…', style: 'min-height:60px' });
+  return h('div', {},
+    o.number_request ? h('p', {}, `✅ Demande envoyée le ${fmtDate(o.number_requested_at)} pour ${o.number_request}. WhatAuto vous contacte pour connecter le numéro (environ 1 h, souvent en appel vidéo).`) : null,
+    h('p', { class: 'muted' }, "Il vous faut : un numéro qui n'est pas utilisé dans l'application WhatsApp (ou dont vous supprimez le compte WhatsApp), un compte Facebook et un portefeuille Meta Business à votre nom. Le numéro reste à vous ; WhatAuto le connecte à l'API officielle de WhatsApp."),
+    h('div', { class: 'form' }, h('div', {}, h('label', {}, 'Numéro à connecter'), phone), h('div', { class: 'wide' }, h('label', {}, 'Notes'), notes)), err,
+    h('button', { class: 'btn primary', onclick: async () => {
+      try { await api('POST', '/api/admin/number-request', { phone: phone.value, notes: notes.value }); onDone(); } catch (x) { err.textContent = x.message; } } },
+      o.number_request ? 'Renvoyer la demande' : 'Demander la connexion de mon numéro'));
+}
+async function setupView(main) {
+  const o = await api('GET', '/api/admin/onboarding');
+  const step = (done, title, text, tab, btn, extra) => h('div', { class: 'kcard' + (done ? '' : ' pending') },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, (done ? '✅ ' : '⬜ ') + title), tab ? h('button', { class: 'btn' + (done ? '' : ' primary'), onclick: () => goTab(tab) }, btn) : null),
+    h('p', { class: 'muted', style: 'margin:6px 0 0' }, text), extra || null);
+  const steps = [
+    step(o.countries > 0, 'Pays de livraison', "Les pays où vous livrez, avec l'indicatif et la devise. Le Cameroun est déjà ajouté : modifiez ou ajoutez les vôtres.", 'countries', 'Pays'),
+    step(o.offers > 0, 'Produits', `Ajoutez vos produits : prix, stock, délai de livraison, description. L'IA ne vend que ce qui est ici. (${o.offers} en vente)`, 'offers', 'Produits'),
+    step(o.photos > 0, 'Photos', "Produits → 📷 Photos : l'IA les envoie quand le client demande à voir un produit.", 'offers', 'Ajouter des photos'),
+    step(o.settings > 0, "Réglages de l'IA", "Nom de la boutique, ton des réponses, paiement, livraison, règles à respecter, adresse et groupe WhatsApp par pays.", 'settings', 'Réglages'),
+    step(o.contacts > 0, 'Alertes', "Les WhatsApp qui reçoivent les nouvelles commandes et les clients à reprendre. Votre numéro y est déjà.", 'contacts', 'Alertes'),
+    step(o.numbers > 0, 'Numéro WhatsApp de la boutique', o.numbers > 0 ? 'Votre numéro est connecté : écrivez-lui depuis un autre téléphone pour tester l\'IA.' : "Le numéro sur lequel vos clients écrivent et auquel l'IA répond.",
+      null, null, o.numbers > 0 ? null : numberRequestForm(o, () => setupView(main))),
+    step(true, 'Conseillers (facultatif)', 'Créez un accès pour chaque vendeur : il voit seulement les conversations et commandes de ses produits.', 'advisors', 'Conseillers'),
+  ];
+  const left = [o.countries, o.offers, o.photos, o.settings, o.contacts, o.numbers].filter(n => !n).length;
+  main.replaceChildren(h('div', { class: 'card' },
+    h('h2', { style: 'margin-top:0' }, left ? `Configurez votre boutique (${left} étape${left > 1 ? 's' : ''} restante${left > 1 ? 's' : ''})` : '🎉 Votre boutique est prête'),
+    h('p', { class: 'muted' }, 'Suivez ces étapes dans l\'ordre. Vous pouvez revenir ici à tout moment.'), steps));
+}
+
 // ---------- Boutiques et abonnements (administrateur WhatAuto) ----------
 async function shopsView(main) {
   const rows = await api('GET', '/api/admin/shops');
@@ -536,7 +603,9 @@ async function shopsView(main) {
         h('thead', {}, h('tr', {}, ['Boutique', 'Abonnement', 'Prix / mois', 'Numéros', 'Conv. 30 j', 'Cmd 30 j', 'Gérants', ''].map(t => h('th', {}, t)))),
         h('tbody', {}, rows.map(s => h('tr', {},
           h('td', {}, h('strong', {}, s.name), s.id === me.shop.id ? h('div', { class: 'muted' }, '(affichée)') : null, s.notes ? h('div', { class: 'muted', style: 'white-space:pre-line;font-size:13px' }, s.notes) : null),
-          h('td', {}, sub(s)), h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—'),
+          h('td', {}, sub(s), s.signup ? h('div', { class: 'muted' }, '🆕 inscrite en ligne') : null,
+            s.number_request && !s.numbers ? h('div', { style: 'color:#e6a100' }, `📲 Numéro demandé : ${s.number_request}`) : null),
+          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—'),
           h('td', {}, s.numbers), h('td', {}, s.convs30), h('td', {}, s.orders30), h('td', {}, s.managers || '—'),
           h('td', {}, h('div', { class: 'row' },
             s.id === me.shop.id ? null : h('button', { class: 'btn', onclick: () => { setShop(s.id); convState.loaded = false; convState.list = []; convState.openId = null; current = 'offers'; start(); } }, 'Ouvrir'),

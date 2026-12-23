@@ -18,6 +18,8 @@ Langue de travail avec le propriétaire : **français**.
   La boutique n° 1 est celle d'origine (Bbindala Shop), illimitée. `ADMIN_PASSWORD` = administrateur WhatAuto (toutes les boutiques,
   boutique affichée choisie par le cookie `shop`) ; gérants (`advisors.role = 'manager'`) = accès complet à leur boutique sauf numéros ;
   conseillers = leurs conversations. Toute requête d'admin doit filtrer par `req.shopId`.
+- Inscription en ligne des commerçants (`POST /api/signup`, lien sur la page de connexion) : boutique + gérant, essai `TRIAL_DAYS` (7) jours,
+  `SIGNUP_ENABLED=false` pour fermer. Onglet « Démarrage » (étapes) ; le numéro WhatsApp est demandé (`/number-request`) puis connecté par l'administrateur WhatAuto.
 - Abonnement : `shops.paid_until` (vide = illimité), rappels WhatsApp 3 jours avant, IA et accès coupés `GRACE_DAYS` (5) jours après.
 - `server.js` : Express + PostgreSQL + SDK Anthropic. Webhook `/webhook` (signature `X-Hub-Signature-256`
   vérifiée avec `APP_SECRET`), API d'admin `/api/admin/*` (cookie de session), interface statique `public/index.html`.
