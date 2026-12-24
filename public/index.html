@@ -654,6 +654,10 @@ async function start() {
     left >= 0 && me.shop.signup && me.shop.monthly_price == null ? `🎁 Essai gratuit : encore ${left} jour${left > 1 ? 's' : ''} (jusqu'au ${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString(LOC)}). Contactez WhatAuto pour vous abonner.`
     : left >= 0 ? `⏰ Votre abonnement WhatAuto se termine ${left === 0 ? "aujourd'hui" : `dans ${left} jour${left > 1 ? 's' : ''}`} (${new Date(me.shop.paid_until + 'T12:00:00').toLocaleDateString(LOC)}). Pensez à le renouveler.`
       : `⚠️ Abonnement terminé : l'IA ne répond plus à vos clients. Accès coupé dans ${me.grace + left} jour(s). Contactez WhatAuto pour le renouveler.`) : null;
+  const lim = me.shop.conv_limit, used = me.shop.month_convs;
+  const usageBanner = !me.super && me.owner && lim && used >= 0.8 * lim ? h('div', { class: 'banner' + (used >= lim ? ' red' : ''), style: 'text-align:center' },
+    used >= lim ? `📊 Plafond atteint : ${used} conversations ce mois-ci sur ${lim} prévues par votre formule. L'IA continue de répondre ; contactez WhatAuto pour passer à la formule supérieure.`
+      : `📊 ${used} conversations ce mois-ci sur ${lim} prévues par votre formule.`) : null;
   // Progression du démarrage (nouvelles boutiques), en bas du menu
   const foot = keys.includes('setup') ? h('div', { class: 'foot', onclick: () => render('setup') }) : null;
   if (foot) api('GET', '/api/admin/onboarding').then(o => {
@@ -673,7 +677,7 @@ async function start() {
     h('span', { class: 'who-me' }, h('span', { class: 'mav' }, ic('user', 'sm')), me.super ? 'Administrateur' : me.name),
     h('button', { class: 'ibtn desk-only', title: 'Déconnexion', onclick: logout }, ic('logout')),
     h('button', { class: 'ibtn mob-only', title: 'Plus', onclick: openMore }, ic('dots')));
-  root.replaceChildren(h('div', { class: 'shell' }, side, h('div', { class: 'content' }, topbar, subBanner, main)), tabbar);
+  root.replaceChildren(h('div', { class: 'shell' }, side, h('div', { class: 'content' }, topbar, subBanner, usageBanner, main)), tabbar);
   goTab = render;
   render(current);
   startPolling();
@@ -843,6 +847,7 @@ async function ordersView(main) {
 
 // ---------- « Mes boutiques » : page d'arrivée du commerçant (et de l'administrateur WhatAuto) ----------
 const LANG_HINT = "Langue dans laquelle l'IA répond à vos clients. Si un client écrit dans une autre langue, elle lui répond dans sa langue. Modifiable ensuite dans Réglages de l'IA.";
+const PLAN_LABEL = { starter: 'Starter', pro: 'Pro', business: 'Business' };
 const TIERS = [[0, 'Bronze', '#c2410c'], [50, 'Argent', '#64748b'], [200, 'Or', '#ca8a04'], [1000, 'Platine', '#0e7490']];
 function shopState(s) {
   if (!s.active) return ['off', 'Désactivée'];
@@ -919,10 +924,12 @@ async function showHub(page = 'home') {
     },
     subs: () => [h('h2', {}, 'Abonnements'),
       h('p', { class: 'muted' }, `Un abonnement par boutique. Après la date de fin, ${d.grace} jours de grâce, puis l'IA ne répond plus et l'accès à la boutique est coupé. Pour payer ou renouveler, contactez WhatAuto.`),
-      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Boutique', 'Statut', 'Payé jusqu\'au', 'Prix mensuel'].map(t => h('th', {}, t)))),
+      h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Boutique', 'Statut', 'Payé jusqu\'au', 'Prix mensuel', 'Conversations ce mois'].map(t => h('th', {}, t)))),
         h('tbody', {}, d.shops.map(s => { const [k, l] = shopState(s); return h('tr', {}, h('td', {}, s.name), h('td', {}, h('span', { class: 'st ' + k }, l)),
           h('td', {}, s.paid_until ? new Date(s.paid_until + 'T12:00:00').toLocaleDateString(LOC) + (s.days_left >= 0 ? ` (${s.days_left} j)` : '') : 'Illimité'),
-          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—')); })))),
+          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—', s.plan ? h('div', { class: 'muted' }, raw(PLAN_LABEL[s.plan] || s.plan)) : null),
+          h('td', {}, s.conv_limit ? `${s.month_convs} / ${s.conv_limit}` : `${s.month_convs} (illimité)`)); })))),
+      h('p', { class: 'muted', style: 'font-size:12.5px' }, 'Conversations ce mois : clients différents qui ont écrit depuis le 1er du mois. Au-delà du plafond de votre formule, l\'IA continue de répondre.'),
       supportBtn('Renouveler un abonnement')],
     help: () => [h('h2', {}, 'Assistance'),
       h('p', {}, "Une question, un problème avec l'IA, un numéro WhatsApp à connecter ou un abonnement à renouveler ? L'équipe WhatAuto vous répond sur WhatsApp."),
@@ -1014,6 +1021,10 @@ async function shopsView(main) {
   const rows = await api('GET', '/api/admin/shops');
   const box = h('div');
   const reload = () => shopsView(main);
+  const { plans, usd_to_fcfa: rate } = await api('GET', '/api/admin/plans');
+  const usage = s => s.conv_limit ? `${s.month_convs} / ${s.conv_limit}` : `${s.month_convs} (illimité)`;
+  const hot = s => s.conv_limit && s.month_convs >= 0.8 * s.conv_limit;
+  const usd = n => '$' + n.toFixed(2);
   const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString(LOC);
   const sub = s => s.id === 1 ? '♾️ Illimité (votre boutique)' : !s.active ? '⛔ Désactivée'
     : !s.paid_until ? '♾️ Sans date de fin'
@@ -1027,7 +1038,7 @@ async function shopsView(main) {
       e.preventDefault();
       const el = form.elements;
       const data = { name: el.name.value, paid_until: el.paid_until?.value || null, monthly_price: el.monthly_price.value === '' ? null : Number(el.monthly_price.value),
-        notes: el.notes.value, active: el.active ? el.active.checked : true };
+        notes: el.notes.value, active: el.active ? el.active.checked : true, plan: el.plan.value || null, conv_limit: el.conv_limit.value === '' ? null : Number(el.conv_limit.value) };
       if (!s) data.manager = { name: el.m_name.value, login: el.m_login.value, password: el.m_password.value, whatsapp: el.m_whatsapp.value };
       try { s ? await api('PUT', '/api/admin/shops/' + s.id, data) : await api('POST', '/api/admin/shops', data); reload(); } catch (x) { err.textContent = x.message; }
     } },
@@ -1035,7 +1046,13 @@ async function shopsView(main) {
       h('div', { class: 'form' },
         f('name', 'Nom de la boutique', 'text', s?.name),
         s?.id === 1 ? null : f('paid_until', "Abonnement payé jusqu'au (vide = sans date de fin)", 'date', s?.paid_until),
+        h('div', {}, h('label', {}, 'Formule'), h('select', { name: 'plan', onchange: e => {
+          const p = plans[e.target.value], el = e.target.form.elements; if (!p) return;
+          el.monthly_price.value = p.price; el.conv_limit.value = p.limit ?? ''; } },
+          h('option', { value: '' }, '— Aucune —'), Object.entries(plans).map(([k, p]) => h('option', { value: k, selected: s?.plan === k },
+            `${p.label} — ${fmtPrice(p.price)}, ${p.limit ? p.limit + ' conversations / mois' : 'conversations illimitées'}`)))),
         f('monthly_price', 'Prix mensuel (FCFA)', 'number', s?.monthly_price),
+        f('conv_limit', 'Plafond de conversations par mois (vide = illimité)', 'number', s?.conv_limit),
         s && s.id !== 1 ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'active', checked: s.active }), 'Active (décoché = IA et accès coupés)') : null,
         f('notes', 'Notes (contact du commerçant, moyen de paiement, numéro Meta…)', 'textarea', s?.notes)),
       s ? null : [h('h4', { style: 'margin-bottom:0' }, 'Premier gérant (le commerçant)'),
@@ -1049,14 +1066,20 @@ async function shopsView(main) {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Boutiques et abonnements'), h('button', { class: 'btn primary', onclick: () => edit(null) }, '+ Nouvelle boutique')),
       h('p', { class: 'muted' }, `Chaque commerçant a sa boutique : ses produits, réglages, conversations, commandes et conseillers, séparés des autres. Quand il vous paie, cliquez « + 1 mois payé ». Il est prévenu sur WhatsApp 3 jours avant la fin (vous aussi). Après la date de fin, ${me.grace} jours de grâce, puis son IA et son accès sont coupés automatiquement. Pour configurer une boutique (numéro, produits, réglages), cliquez « Ouvrir ».`),
+      h('p', {}, h('b', {}, 'Coût de l\'IA ce mois-ci : ', fmtPrice(rows.reduce((a, s) => a + s.ai_cost_fcfa, 0)), ` (${usd(rows.reduce((a, s) => a + s.ai_cost_usd, 0))})`),
+        h('span', { class: 'muted' }, ` · mois dernier : ${fmtPrice(rows.reduce((a, s) => a + s.ai_cost_prev_fcfa, 0))}. Calculé avec les jetons réellement consommés et le tarif de Claude Haiku 5.5, 1 $ ≈ ${rate} FCFA.`)),
       h('div', { class: 'scroll' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Boutique', 'Abonnement', 'Prix / mois', 'Numéros', 'Conv. 30 j', 'Cmd 30 j', 'Gérants', ''].map(t => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, ['Boutique', 'Abonnement', 'Prix / mois', 'Conversations ce mois', 'Coût IA ce mois', 'Numéros', 'Cmd 30 j', 'Gérants', ''].map(t => h('th', {}, t)))),
         h('tbody', {}, rows.map(s => h('tr', {},
           h('td', {}, h('strong', {}, s.name), s.id === me.shop.id ? h('div', { class: 'muted' }, '(affichée)') : null, s.notes ? h('div', { class: 'muted', style: 'white-space:pre-line;font-size:13px' }, s.notes) : null),
           h('td', {}, sub(s), s.signup ? h('div', { class: 'muted' }, '🆕 inscrite en ligne') : null,
             s.number_request && !s.numbers ? h('div', { style: 'color:#e6a100' }, `📲 Numéro demandé : ${s.number_request}`) : null),
-          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—'),
-          h('td', {}, s.numbers), h('td', {}, s.convs30), h('td', {}, s.orders30), h('td', {}, s.managers || '—'),
+          h('td', {}, s.monthly_price != null ? fmtPrice(s.monthly_price) : '—', s.plan ? h('div', { class: 'muted' }, plans[s.plan]?.label) : null),
+          h('td', {}, h('span', { style: hot(s) ? 'color:var(--danger);font-weight:600' : null }, usage(s)),
+            s.conv_limit ? h('div', { class: 'pbar light', style: 'margin-top:4px;max-width:120px' }, h('i', { style: `width:${Math.min(100, Math.round(100 * s.month_convs / s.conv_limit))}%${hot(s) ? ';background:var(--danger)' : ''}` })) : null),
+          h('td', {}, fmtPrice(s.ai_cost_fcfa), h('div', { class: 'muted', style: 'font-size:12.5px' }, usd(s.ai_cost_usd)),
+            s.monthly_price ? h('div', { class: 'muted', style: 'font-size:12.5px' }, `marge ${fmtPrice(s.monthly_price - s.ai_cost_fcfa)}`) : null),
+          h('td', {}, s.numbers), h('td', {}, s.orders30), h('td', {}, s.managers || '—'),
           h('td', {}, h('div', { class: 'row' },
             s.id === me.shop.id ? null : h('button', { class: 'btn', onclick: () => { setShop(s.id); convState.loaded = false; convState.list = []; convState.openId = null; current = 'offers'; start(); } }, 'Ouvrir'),
             s.id === 1 ? null : h('button', { class: 'btn primary', onclick: async () => {

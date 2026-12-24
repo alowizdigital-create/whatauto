@@ -46,6 +46,14 @@ const GRACE_DAYS = 5;
 const TRIAL_DAYS = Number(env.TRIAL_DAYS || 7);
 const SIGNUP_OPEN = env.SIGNUP_ENABLED !== 'false';
 const TODAY = "(now() AT TIME ZONE 'Africa/Douala')::date";
+// Début du mois en cours (heure de Douala)
+const MONTH_START = "(date_trunc('month', now() AT TIME ZONE 'Africa/Douala') AT TIME ZONE 'Africa/Douala')";
+// Formules d'abonnement : plafond de conversations par mois (vide = illimité) et prix conseillé, modifiables boutique par boutique
+const PLANS = { starter: { label: 'Starter', limit: 500, price: 15000 }, pro: { label: 'Pro', limit: 2000, price: 30000 }, business: { label: 'Business', limit: null, price: 60000 } };
+// Coût de l'IA : prix en dollars par million de jetons (entrée, sortie, écriture du cache, lecture du cache).
+// Par défaut Claude Haiku 5.5 ; prix ×5 au-delà de 100 000 jetons d'entrée par requête. AI_PRICES à changer avec un autre modèle.
+const AI_PRICES = (env.AI_PRICES || '0.10,0.50,0.125,0.01').split(',').map(Number);
+const USD_TO_FCFA = Number(env.USD_TO_FCFA) || 600;
 const OPEN_SQL = t => `(${t}.active AND (${t}.paid_until IS NULL OR ${t}.paid_until + ${GRACE_DAYS} >= ${TODAY}))`;
 const STATUSES = ['deposit', 'new', 'confirmed', 'delivered', 'cancelled'];
 // Réglages par pays : location_XX (adresse), group_XX (groupe général), deposit_XX (versement de l'acompte)
@@ -225,6 +233,14 @@ async function initDb() {
       created_at timestamptz NOT NULL DEFAULT now());
     ALTER TABLE shops ADD COLUMN IF NOT EXISTS account_id integer REFERENCES accounts(id) ON DELETE SET NULL;
     ALTER TABLE accounts ADD COLUMN IF NOT EXISTS language text NOT NULL DEFAULT 'fr';
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS plan text;
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS conv_limit integer;
+    ALTER TABLE shops ADD COLUMN IF NOT EXISTS usage_alert text;
+    CREATE TABLE IF NOT EXISTS ai_usage (
+      shop_id integer NOT NULL REFERENCES shops(id) ON DELETE CASCADE, day date NOT NULL,
+      calls integer NOT NULL DEFAULT 0, input_tokens bigint NOT NULL DEFAULT 0, output_tokens bigint NOT NULL DEFAULT 0,
+      cache_write bigint NOT NULL DEFAULT 0, cache_read bigint NOT NULL DEFAULT 0, cost_usd numeric(14,6) NOT NULL DEFAULT 0,
+      PRIMARY KEY (shop_id, day));
   `);
   const { rowCount: hasCountries } = await db.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'countries'");
   if (!hasCountries) {
@@ -506,6 +522,45 @@ async function alertWaiting(num, conv, text) {
   }, [conv.advisor_id]);
 }
 
+// ---------- Consommation : coût de l'IA et conversations du mois ----------
+async function trackUsage(shopId, u) {
+  if (!shopId || !u) return;
+  const inp = u.input_tokens || 0, out = u.output_tokens || 0, cw = u.cache_creation_input_tokens || 0, cr = u.cache_read_input_tokens || 0;
+  const [pi, po, pw, pr] = AI_PRICES, long = inp + cw + cr > 100000 ? 5 : 1;
+  const cost = long * (inp * pi + out * po + cw * pw + cr * pr) / 1e6;
+  await db.query(`INSERT INTO ai_usage (shop_id, day, calls, input_tokens, output_tokens, cache_write, cache_read, cost_usd)
+    VALUES ($1, ${TODAY}, 1, $2, $3, $4, $5, $6)
+    ON CONFLICT (shop_id, day) DO UPDATE SET calls = ai_usage.calls + 1, input_tokens = ai_usage.input_tokens + $2, output_tokens = ai_usage.output_tokens + $3,
+      cache_write = ai_usage.cache_write + $4, cache_read = ai_usage.cache_read + $5, cost_usd = ai_usage.cost_usd + $6`, [shopId, inp, out, cw, cr, cost]);
+}
+// Conversations du mois = clients différents qui ont écrit depuis le 1er du mois
+const MONTH_CONVS = alias => `(SELECT count(DISTINCT m.conversation_id)::int FROM messages m JOIN conversations cv ON cv.id = m.conversation_id
+  WHERE cv.shop_id = ${alias}.id AND m.role = 'user' AND m.created_at >= ${MONTH_START})`;
+const AI_COST_MONTH = alias => `(SELECT COALESCE(sum(u.cost_usd), 0)::float FROM ai_usage u WHERE u.shop_id = ${alias}.id AND u.day >= ${MONTH_START}::date)`;
+// Alerte à 80 % puis à 100 % du plafond (une fois par mois chacune). L'IA continue de répondre au-delà du plafond.
+const usageChecked = new Map();
+async function checkUsage(shopId) {
+  const now = Date.now();
+  if ((usageChecked.get(shopId) || 0) > now - 10 * 60e3) return;
+  usageChecked.set(shopId, now);
+  const { rows: [sh] } = await db.query(`SELECT s.id, s.name, s.conv_limit, s.usage_alert, s.plan, ${MONTH_CONVS('s')} AS used,
+      to_char(now() AT TIME ZONE 'Africa/Douala', 'YYYY-MM') AS month FROM shops s WHERE s.id = $1 AND s.conv_limit > 0`, [shopId]);
+  if (!sh) return;
+  const level = sh.used >= sh.conv_limit ? 100 : sh.used >= 0.8 * sh.conv_limit ? 80 : 0;
+  const done = sh.usage_alert?.startsWith(sh.month + ':') ? Number(sh.usage_alert.split(':')[1]) : 0;
+  if (!level || level <= done) return;
+  await db.query('UPDATE shops SET usage_alert = $2 WHERE id = $1', [shopId, `${sh.month}:${level}`]);
+  const plan = PLANS[sh.plan]?.label || '—';
+  const { rows: [num] } = await db.query('SELECT * FROM numbers WHERE shop_id = $1 AND active ORDER BY id LIMIT 1', [shopId]);
+  if (num) await alertStaff({ ...num, country: null }, level === 100 ? {
+      fr: `📊 Plafond atteint : ${sh.used} conversations ce mois-ci sur ${sh.conv_limit} prévues par votre formule (${plan}). L'IA continue de répondre ; contactez WhatAuto pour passer à la formule supérieure.`,
+      en: `📊 Limit reached: ${sh.used} conversations this month out of the ${sh.conv_limit} included in your plan (${plan}). The AI keeps answering; contact WhatAuto to upgrade your plan.` } : {
+      fr: `📊 ${sh.used} conversations ce mois-ci sur ${sh.conv_limit} prévues par votre formule (${plan}). Pensez à passer à la formule supérieure si cela continue.`,
+      en: `📊 ${sh.used} conversations this month out of the ${sh.conv_limit} included in your plan (${plan}). Consider upgrading your plan if this continues.` })
+    .catch(e => console.error('Alerte plafond', e.message));
+  alertOwner(`📊 « ${sh.name} » (${plan}) : ${sh.used} conversations ce mois-ci sur ${sh.conv_limit} (${level} %). Formule supérieure à proposer : Boutiques → Modifier.`);
+}
+
 // ---------- Claude ----------
 const TOOLS = [
   {
@@ -783,6 +838,7 @@ Propose de 0 à 3 fiches question/réponse RÉUTILISABLES pour d'autres clients,
 - S'il n'y a rien de général à retenir, renvoie une liste vide.`,
     messages: [{ role: 'user', content: transcript }],
   });
+  trackUsage(c.shop_id, r.usage).catch(e => console.error('Consommation IA', e.message));
   const fiches = r.content.find(b => b.type === 'tool_use')?.input?.fiches || [];
   for (const f of fiches.slice(0, 3)) {
     const q = String(f.question || '').trim().slice(0, 500), a = String(f.reponse || '').trim().slice(0, 1500);
@@ -829,6 +885,7 @@ async function askClaude(num, conv, image) {
   const finish = () => whatsappFormat(said.join('\n').replace(/^\s*\[Conseiller\]\s*/i, '').trim());
   for (let step = 0; step < 5; step++) {
     const r = await anthropic.messages.create({ model: MODEL, max_tokens: 16000, output_config: { effort: 'low' }, system, tools, messages });
+    trackUsage(num.shop_id, r.usage).catch(e => console.error('Consommation IA', e.message));
     const text = r.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
     if (text) said.push(text);
     if (r.stop_reason === 'max_tokens') console.error(`Claude : réponse coupée (max_tokens), conversation ${conv.id}`);
@@ -915,6 +972,7 @@ async function handleMessage(number, m, name) {
     if (image && (!['image/jpeg', 'image/png', 'image/webp'].includes(image.mime) || image.data.length > 4.5e6)) image = null;
   }
   await saveMessage(conv.id, 'user', stored, 'client', { mediaId, wamid: m.id || null });
+  checkUsage(number.shop_id).catch(e => console.error('Plafond', e.message));
   if (!number.open) { console.warn(`Boutique ${number.shop_id} : abonnement terminé, pas de réponse de l'IA`); return; }
   if (conv.human_mode) { await alertWaiting(num, conv, stored); return; }
   if (!rateOk(`${num.id}:${m.from}`)) return;
@@ -1121,7 +1179,7 @@ const ADVISOR_ROUTES = [
 ];
 // Boutiques et numéros WhatsApp (liés au compte Meta de WhatAuto) : administrateur WhatAuto uniquement
 admin.use((req, res, next) => {
-  if (!req.user.super && (/^\/shops(\/|$)/.test(req.path) || (/^\/numbers(\/|$)/.test(req.path) && req.method !== 'GET')))
+  if (!req.user.super && (/^\/(shops|plans)(\/|$)/.test(req.path) || (/^\/numbers(\/|$)/.test(req.path) && req.method !== 'GET')))
     return res.status(403).json({ error: "Réservé à l'administrateur WhatAuto" });
   if (!req.user.owner && !ADVISOR_ROUTES.some(([method, re]) => method === req.method && re.test(req.path)))
     return res.status(403).json({ error: "Réservé à l'administrateur" });
@@ -1142,7 +1200,8 @@ admin.get('/me', wrap(async (req, res) => {
   const hub = !!(req.user.super || req.user.account);
   if (hub && !req.chosen) return res.json({ ok: true, hub, chosen: false, super: req.user.super, name: req.user.name });
   const { rows: [shop] } = await db.query(
-    `SELECT id, name, paid_until, signup, monthly_price, (paid_until - ${TODAY})::int AS days_left FROM shops WHERE id = $1`, [req.shopId]);
+    `SELECT s.id, s.name, s.paid_until, s.signup, s.monthly_price, s.plan, s.conv_limit, ${MONTH_CONVS('s')} AS month_convs,
+       (s.paid_until - ${TODAY})::int AS days_left FROM shops s WHERE s.id = $1`, [req.shopId]);
   const shops = req.user.super ? (await db.query('SELECT id, name, active FROM shops ORDER BY id')).rows : [];
   const countries = (await db.query('SELECT code, name, phone_prefix, currency, active FROM countries WHERE shop_id = $1 ORDER BY id', [req.shopId])).rows;
   res.json({ ok: true, hub, chosen: true, ai: !!anthropic, model: MODEL, super: req.user.super, owner: req.user.owner, name: req.user.name, shop, shops, grace: GRACE_DAYS, countries,
@@ -1597,12 +1656,15 @@ admin.post('/conversations/:id(\\d+)/product-photo', wrap(async (req, res) => {
 admin.get('/shops', wrap(async (_req, res) => {
   res.json((await db.query(`SELECT s.*, ${OPEN_SQL('s')} AS open, (s.paid_until - ${TODAY})::int AS days_left,
       (SELECT count(*)::int FROM numbers n WHERE n.shop_id = s.id AND n.active) AS numbers,
+      ${MONTH_CONVS('s')} AS month_convs, ${AI_COST_MONTH('s')} AS ai_cost_usd,
+      (SELECT COALESCE(sum(u.cost_usd), 0)::float FROM ai_usage u WHERE u.shop_id = s.id AND u.day >= ${MONTH_START}::date - interval '1 month' AND u.day < ${MONTH_START}::date) AS ai_cost_prev_usd,
       (SELECT count(*)::int FROM conversations c WHERE c.shop_id = s.id AND c.created_at > now() - interval '30 days') AS convs30,
       (SELECT count(*)::int FROM orders o WHERE o.shop_id = s.id AND o.status <> 'cancelled' AND o.created_at > now() - interval '30 days') AS orders30,
       concat_ws(', ', (SELECT c.name || ' (' || c.login || ')' FROM accounts c WHERE c.id = s.account_id),
         (SELECT string_agg(a.name || ' (' || a.login || ')', ', ' ORDER BY a.name) FROM advisors a WHERE a.shop_id = s.id AND a.role = 'manager' AND a.active)) AS managers
-    FROM shops s ORDER BY s.id`)).rows);
+    FROM shops s ORDER BY s.id`)).rows.map(r => ({ ...r, ai_cost_fcfa: Math.round(r.ai_cost_usd * USD_TO_FCFA), ai_cost_prev_fcfa: Math.round(r.ai_cost_prev_usd * USD_TO_FCFA) })));
 }));
+admin.get('/plans', (_req, res) => res.json({ plans: PLANS, usd_to_fcfa: USD_TO_FCFA }));
 function shopInput(b) {
   const name = String(b.name || '').trim().slice(0, 80);
   if (!name) throw new Error('Nom de la boutique obligatoire');
@@ -1610,7 +1672,10 @@ function shopInput(b) {
   if (paid && !/^\d{4}-\d{2}-\d{2}$/.test(paid)) throw new Error('Date de fin d\'abonnement invalide');
   const price = b.monthly_price === '' || b.monthly_price == null ? null : Number(b.monthly_price);
   if (price != null && !(Number.isInteger(price) && price >= 0)) throw new Error('Prix mensuel invalide');
-  return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false, language: langOf(b.language) };
+  const plan = PLANS[b.plan] ? b.plan : null;
+  const limit = b.conv_limit === '' || b.conv_limit == null ? null : Number(b.conv_limit);
+  if (limit != null && !(Number.isInteger(limit) && limit > 0)) throw new Error('Plafond de conversations invalide (vide = illimité)');
+  return { name, paid, price, notes: String(b.notes || '').slice(0, 2000), active: b.active !== false, language: langOf(b.language), plan, limit };
 }
 // Nouvelle boutique et son compte commerçant (propriétaire, peut ensuite créer d'autres boutiques)
 async function createAccount(mgr, language = 'fr') {
@@ -1623,8 +1688,8 @@ async function createShop(sh, mgr, signup = false) {
   return { shop: await addShop(sh, acc.id, mgr, signup), acc };
 }
 async function addShop(sh, accountId, owner, signup) {
-  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup, account_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
-    [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup, accountId]);
+  const { rows: [shop] } = await db.query('INSERT INTO shops (name, paid_until, monthly_price, notes, active, signup, account_id, plan, conv_limit) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *',
+    [sh.name, sh.paid, sh.price, sh.notes, sh.active, signup, accountId, sh.plan || null, sh.limit ?? null]);
   const lang = langOf(sh.language), fr = lang === 'fr';
   await db.query("INSERT INTO settings (shop_id, key, value) VALUES ($1, 'business_name', $2), ($1, 'language', $3)", [shop.id, sh.name, lang]);
   if (!fr) for (const [k, v] of Object.entries(SETTING_DEFAULTS_EN)) await db.query('INSERT INTO settings (shop_id, key, value) VALUES ($1,$2,$3)', [shop.id, k, v]);
@@ -1643,7 +1708,7 @@ admin.get('/hub', hubOnly, wrap(async (req, res) => {
   const own = req.user.super ? null : req.user.account;
   const { rows: shops } = await db.query(`SELECT s.id, s.name, s.active, s.paid_until, s.monthly_price, s.signup, s.created_at, ${OPEN_SQL('s')} AS open,
       (s.paid_until - ${TODAY})::int AS days_left,
-      (SELECT count(*)::int FROM numbers n WHERE n.shop_id = s.id AND n.active) AS numbers,
+      (SELECT count(*)::int FROM numbers n WHERE n.shop_id = s.id AND n.active) AS numbers, s.plan, s.conv_limit, ${MONTH_CONVS('s')} AS month_convs,
       (SELECT count(*)::int FROM conversations c WHERE c.shop_id = s.id) AS convs
     FROM shops s WHERE $1::int IS NULL OR s.account_id = $1 ORDER BY s.id`, [own]);
   const ids = shops.map(s => s.id);
@@ -1723,9 +1788,11 @@ admin.put('/shops/:id(\\d+)', wrap(async (req, res) => {
   const sh = shopInput(req.body);
   const own = Number(req.params.id) === 1; // boutique d'origine : jamais coupée
   const { rows: [shop] } = await db.query(
-    `UPDATE shops SET name = $1, paid_until = $2, monthly_price = $3, notes = $4, active = $5,
+    `UPDATE shops SET name = $1, paid_until = $2, monthly_price = $3, notes = $4, active = $5, plan = $7, conv_limit = $8,
+       usage_alert = CASE WHEN conv_limit IS DISTINCT FROM $8 THEN NULL ELSE usage_alert END,
        reminded_on = CASE WHEN paid_until IS DISTINCT FROM $2 THEN NULL ELSE reminded_on END WHERE id = $6 RETURNING *`,
-    [sh.name, own ? null : sh.paid, sh.price, sh.notes, own || sh.active, req.params.id]);
+    [sh.name, own ? null : sh.paid, sh.price, sh.notes, own || sh.active, req.params.id, sh.plan, sh.limit]);
+  usageChecked.delete(shop?.id);
   if (!shop) return res.status(404).json({ error: 'Boutique introuvable' });
   res.json(shop);
 }));

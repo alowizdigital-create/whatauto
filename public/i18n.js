@@ -137,6 +137,8 @@ const I18N_EN = {
   'Aucune fiche en attente.': 'No card waiting.', 'Conseiller (ses produits seulement)': 'Advisor (their products only)', 'WhatsApp du client': 'Customer’s WhatsApp',
   'WhatsApp pour les alertes (avec indicatif)': 'WhatsApp for alerts (with country code)',
   "Aujourd'hui": 'Today', 'conversations en mode humain maintenant': 'conversations in human mode now',
+  'Conversations ce mois': 'Conversations this month',
+  'Conversations ce mois : clients différents qui ont écrit depuis le 1er du mois. Au-delà du plafond de votre formule, l\'IA continue de répondre.': 'Conversations this month: different customers who wrote since the 1st of the month. Above your plan’s limit, the AI keeps answering.',
   'Nouveau message': 'New message', 'IA': 'AI', 'HUMAIN': 'HUMAN', 'Vous': 'You', 'Équipe ': 'Team ',
   // Serveur (messages d'erreur)
   "Réservé à l'administrateur WhatAuto": 'Reserved for the WhatAuto administrator', "Réservé à l'administrateur": 'Reserved for the administrator', 'Ajoutez au moins un produit': 'Add at least one product',
@@ -214,5 +216,9 @@ const I18N_EN_RE = [
   [/^(\d+) photos maximum par produit$/, '$1 photos maximum per product'],
   [/^Quantité ou prix invalide pour « (.+) »$/, 'Invalid quantity or price for “$1”'],
   [/^Erreur (\d+)$/, 'Error $1'],
+  [/^(\d+) \(illimité\)$/, '$1 (unlimited)'],
+  [/^📊 Plafond atteint : (\d+) conversations ce mois-ci sur (\d+) prévues par votre formule\..*$/, '📊 Limit reached: $1 conversations this month out of the $2 included in your plan. The AI keeps answering; contact WhatAuto to upgrade your plan.'],
+  [/^📊 (\d+) conversations ce mois-ci sur (\d+) prévues par votre formule\.$/, '📊 $1 conversations this month out of the $2 included in your plan.'],
+  [/^(.+) \((-?\d+) j\)$/, '$1 ($2 d)'],
   [/^(.+) : (.+)$/, (m, a, b) => { const x = I18N_EN[b]; return x ? `${a}: ${x}` : m; }],
 ];

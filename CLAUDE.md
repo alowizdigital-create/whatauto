@@ -29,6 +29,9 @@ Langue de travail avec le propriétaire : **français**.
   (fenêtres d'alerte, notifications via `public/sw.js`, application installable `manifest.webmanifest`). Fiche client dans les conversations,
   avec création de commande par l'équipe (`POST /conversations/:id/order`).
 - Abonnement : `shops.paid_until` (vide = illimité), rappels WhatsApp 3 jours avant, IA et accès coupés `GRACE_DAYS` (5) jours après.
+  Formules (`PLANS` : starter 500, pro 2000, business illimité ; `shops.plan`, `shops.conv_limit`) : conversations du mois = clients différents ayant écrit
+  depuis le 1er ; alertes WhatsApp à 80 % et 100 % (`shops.usage_alert`), l'IA n'est jamais bloquée. Coût réel de l'IA par boutique et par jour : table `ai_usage`
+  (jetons de chaque appel × `AI_PRICES`, affiché en FCFA avec `USD_TO_FCFA`).
 - `server.js` : Express + PostgreSQL + SDK Anthropic. Webhook `/webhook` (signature `X-Hub-Signature-256`
   vérifiée avec `APP_SECRET`), API d'admin `/api/admin/*` (cookie de session), interface statique `public/index.html`.
 - Claude (modèle `CLAUDE_MODEL`, par défaut `claude-haiku-5-5`) dispose de deux outils : `create_order` et `request_human`.

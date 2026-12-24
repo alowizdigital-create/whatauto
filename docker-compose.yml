@@ -33,6 +33,8 @@ services:
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
       TRIAL_DAYS: ${TRIAL_DAYS:-7}
       SUPPORT_WHATSAPP: ${SUPPORT_WHATSAPP:-}
+      AI_PRICES: ${AI_PRICES:-}
+      USD_TO_FCFA: ${USD_TO_FCFA:-}
       TZ: Africa/Douala
     expose:
       - "3000"
